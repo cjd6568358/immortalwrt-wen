@@ -1,0 +1,25 @@
+From: czghzh <czghzh@users.noreply.github.com>
+Subject: [PATCH] netfilter: xt_FLOWOFFLOAD: handle DEV_PATH_BR_VLAN_KEEP_HW
+
+Handle the DEV_PATH_BR_VLAN_KEEP_HW bridge VLAN mode added by OpenWrt's
+pending-6.18/675-04 patch in xt_FLOWOFFLOAD.c, mirroring nf_flow_table_path.c
+and fixing -Werror=switch under GCC 15.
+
+--- a/net/netfilter/xt_FLOWOFFLOAD.c
++++ b/net/netfilter/xt_FLOWOFFLOAD.c
+@@ -333,6 +333,15 @@
+ 
+ 				info->ingress_vlans |= BIT(info->num_encaps - 1);
+ 				break;
++			case DEV_PATH_BR_VLAN_KEEP_HW:
++				if (info->num_encaps >= NF_FLOW_TABLE_ENCAP_MAX)
++					return -1;
++
++				info->ingress_vlans |= BIT(info->num_encaps);
++				info->encap[info->num_encaps].id = path->bridge.vlan_id;
++				info->encap[info->num_encaps].proto = path->bridge.vlan_proto;
++				info->num_encaps++;
++				break;
+ 			case DEV_PATH_BR_VLAN_TAG:
+ 				if (info->num_encaps >= NF_FLOW_TABLE_ENCAP_MAX)
+ 					return -1;

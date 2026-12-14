@@ -1,0 +1,52 @@
+# ==============================================================================
+# 通用 OpenWrt BTF / BPF LSM / DAED / 透明代理 顶层 .config 配置片段
+# 适用范围：支持 Linux 6.x + eBPF JIT 的任意目标设备（aarch64 / x86_64 / riscv64 等）
+# 用法：将本文件内容追加至 <openwrt>/.config 后执行 make defconfig
+# ==============================================================================
+
+# 构建全部内核模块包，便于按需生成设备专属离线 /www/kmods 仓库
+CONFIG_ALL_KMODS=y
+
+# 编译期生成 vmlinux 与内核模块 BTF 信息所需的主机工具（pahole / dwarves）
+CONFIG_DWARVES=y
+
+# 开启完整调试符号与 BTF（CO-RE eBPF 与 DAED 运行的硬性前提）
+CONFIG_KERNEL_DEBUG_INFO=y
+CONFIG_KERNEL_DEBUG_INFO_BTF=y
+CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES=y
+# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+CONFIG_KERNEL_MODULE_ALLOW_BTF_MISMATCH=y
+
+# eBPF / LSM / Ftrace / Kprobes / Perf / XDP 内核能力
+CONFIG_KERNEL_AUDIT=y
+CONFIG_KERNEL_BPF_EVENTS=y
+CONFIG_KERNEL_FTRACE=y
+CONFIG_KERNEL_KPROBES=y
+CONFIG_KERNEL_KPROBE_EVENTS=y
+CONFIG_KERNEL_PERF_EVENTS=y
+CONFIG_KERNEL_SECURITY=y
+CONFIG_KERNEL_SECURITY_NETWORK=y
+CONFIG_KERNEL_XDP_SOCKETS=y
+# CONFIG_KERNEL_BPF_STREAM_PARSER is not set
+# CONFIG_KERNEL_NETKIT is not set
+
+# DAED / OpenClash / Nikki / TProxy 常用内核模块与运行库（按模块编译，打包进离线源或改为 =y）
+CONFIG_PACKAGE_kmod-sched-core=m
+CONFIG_PACKAGE_kmod-sched-bpf=m
+CONFIG_PACKAGE_kmod-xdp-sockets-diag=m
+CONFIG_PACKAGE_kmod-veth=m
+CONFIG_PACKAGE_kmod-tun=m
+CONFIG_PACKAGE_kmod-nft-core=y
+CONFIG_PACKAGE_kmod-nft-nat=y
+CONFIG_PACKAGE_kmod-nft-bridge=y
+CONFIG_PACKAGE_kmod-nft-fib=y
+CONFIG_PACKAGE_kmod-nft-offload=y
+CONFIG_PACKAGE_kmod-nft-socket=m
+CONFIG_PACKAGE_kmod-nft-tproxy=m
+CONFIG_PACKAGE_kmod-nf-socket=m
+CONFIG_PACKAGE_kmod-nf-tproxy=m
+CONFIG_PACKAGE_kmod-nf-conntrack-netlink=m
+CONFIG_PACKAGE_kmod-inet-diag=m
+CONFIG_PACKAGE_kmod-netlink-diag=m
+CONFIG_PACKAGE_libstdcpp=m
+CONFIG_PACKAGE_libgomp=m

@@ -218,6 +218,7 @@ sub update_feed_via($$$$$$$$) {
 	my $safename = $name;
 	$safename =~ s/'/'\\''/;
 	my $localpath = "./feeds/$safename";
+	my $feed_patchdir = "./patches/feeds/$safename";
 	my $localpath_orig;
 	if (defined $flags->{'root'}) {
 		$safename .= "_root";
@@ -226,6 +227,10 @@ sub update_feed_via($$$$$$$$) {
 	}
 	my ($base_branch, $branch) = split(/;/, $src, 2);
 	my ($base_commit, $commit) = split(/\^/, $src, 2);
+
+	if (!$relocate && -d $feed_patchdir && -d "$localpath/.git") {
+		system("git -C '$localpath' checkout -- . && git -C '$localpath' clean -fd") == 0 or return 1;
+	}
 
 	if( $relocate || !$m->{'update'} || !-d "$localpath/$m->{'controldir'}" ) {
 		if (defined $flags->{'root'}) {
@@ -257,6 +262,10 @@ sub update_feed_via($$$$$$$$) {
 	if ($m->{'post_update'}) {
 		my $cmd = $m->{'post_update'};
 		system("cd '$localpath'; $cmd") == 0 or return 1;
+	}
+	if (-d $feed_patchdir) {
+		warn "Applying feed patches from '$feed_patchdir' to '$localpath' ...\n";
+		system("./scripts/patch-kernel.sh '$localpath' '$feed_patchdir' '*.patch'") == 0 or return 1;
 	}
 
 	return 0;

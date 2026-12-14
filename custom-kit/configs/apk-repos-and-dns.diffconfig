@@ -1,0 +1,18 @@
+# ==============================================================================
+# 通用 APK 在线软件源 + 默认官方 dnsmasq 配置片段
+# 注意：CONFIG_VERSION_REPO 中的架构取决于设备实际 CPU 架构，非 aarch64_cortex-a53
+#      的设备在 apk 解析时会自动按设备架构拼接对应子路径；但 ImmortalWrt 镜像路径相同
+# ==============================================================================
+
+CONFIG_IMAGEOPT=y
+CONFIG_VERSIONOPT=y
+CONFIG_VERSION_REPO="https://mirrors.pku.edu.cn/immortalwrt/snapshots"
+
+# 默认使用官方精简版 dnsmasq
+CONFIG_PACKAGE_dnsmasq=y
+# CONFIG_PACKAGE_dnsmasq-full is not set
+
+# 保证本机 http://127.0.0.1/kmods/packages.adb 离线源可用、管理页及中文包完整
+CONFIG_PACKAGE_uhttpd=y
+CONFIG_PACKAGE_luci-app-package-manager=y
+CONFIG_LUCI_LANG_zh_Hans=y
