@@ -183,7 +183,7 @@
 	pon_bosa: pon-frontend@51 {
 		compatible = "semtech,gn28l95";
 		reg = <0x51>;
-		pon-power-gpios = <&gpio0 3 GPIO_ACTIVE_HIGH>;
+		pon-power-gpios = <&gpio0 36 GPIO_ACTIVE_HIGH>;
 		reset-gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
 		tx-power-gpios = <&gpio0 34 GPIO_ACTIVE_LOW>;
 		rx-sd-gpios = <&gpio0 33 GPIO_ACTIVE_LOW>;
@@ -213,7 +213,6 @@
 	memory-region = <&idm_rsv>, <&woe_rsv>;
 	memory-region-names = "idm", "woe";
 	zte,woe-pcie-bar0 = <0x20000000>;
-	phy-reset-gpios = <&gpio0 36 GPIO_ACTIVE_LOW>;
 
 	mdio {
 		#address-cells = <1>;
