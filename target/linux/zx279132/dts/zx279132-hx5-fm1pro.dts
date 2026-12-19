@@ -91,32 +91,32 @@
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_LAN;
 			function-enumerator = <1>;
-			gpios = <&gpio0 37 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio0 68 GPIO_ACTIVE_LOW>;
 		};
 
 		led_wps: led-wps {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WPS;
-			gpios = <&gpio0 38 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio0 27 GPIO_ACTIVE_LOW>;
 		};
 
 		led_wlan: led-wlan {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN;
-			gpios = <&gpio0 47 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio0 38 GPIO_ACTIVE_LOW>;
 		};
 
 		led_power: led-power {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
-			gpios = <&gpio0 50 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio0 46 GPIO_ACTIVE_LOW>;
 			default-state = "on";
 		};
 
 		led_usb: led-usb {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_USB;
-			gpios = <&gpio0 65 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
 		};
 
 		led_lan2: led-lan2 {
@@ -184,10 +184,9 @@
 		compatible = "semtech,gn28l95";
 		reg = <0x51>;
 		pon-power-gpios = <&gpio0 3 GPIO_ACTIVE_HIGH>;
-		bob-en-gpios = <&gpio0 53 GPIO_ACTIVE_HIGH>;
-		reset-gpios = <&gpio0 52 GPIO_ACTIVE_LOW>;
+		reset-gpios = <&gpio0 14 GPIO_ACTIVE_LOW>;
 		tx-power-gpios = <&gpio0 34 GPIO_ACTIVE_LOW>;
-		rx-sd-gpios = <&gpio0 33 GPIO_ACTIVE_HIGH>;
+		rx-sd-gpios = <&gpio0 33 GPIO_ACTIVE_LOW>;
 		ben-gpios = <&gpio0 31 GPIO_ACTIVE_HIGH>;
 	};
 };
@@ -276,9 +275,8 @@
 };
 
 &pcie0 {
-	wifi-3v3-gpios = <&gpio0 54 GPIO_ACTIVE_HIGH>;
 	wifi-1v8-gpios = <&gpio0 35 GPIO_ACTIVE_HIGH>;
-	wifi-1v0-gpios = <&gpio0 48 GPIO_ACTIVE_HIGH>;
+	wifi-1v0-gpios = <&gpio0 37 GPIO_ACTIVE_HIGH>;
 	reset-gpios = <&gpio0 25 GPIO_ACTIVE_LOW>;
 	status = "okay";
 
