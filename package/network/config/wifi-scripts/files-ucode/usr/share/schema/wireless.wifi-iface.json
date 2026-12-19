@@ -273,7 +273,7 @@
 		"device_name": {
 			"description": "Primary Device Name used by WPS",
 			"type": "string",
-			"default": "OpenWrt AP"
+			"default": "PonWrt AP"
 		},
 		"device_type": {
 			"description": "Primary Device Type used by WPS",

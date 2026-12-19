@@ -11,7 +11,7 @@ function read_text(path) {
 	if (data == null)
 		return null;
 
-	return trim(replace(data, /\x00/g, ''));
+	return trim(join('', split(data, '\x00')));
 }
 
 function read_num(path) {

@@ -3,6 +3,7 @@
  * ZTE ZX279132 Ethernet driver (NP/PPS/IDM + XMAC0/XPCS0/SerDes0 + SMAC1..3/GEPHY + MDIO0)
  */
 
+#include <linux/bitmap.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -24,6 +25,7 @@
 #include <linux/u64_stats_sync.h>
 #include <linux/unaligned.h>
 #include <linux/zx279132_pon_np.h>
+#include <net/page_pool/helpers.h>
 
 #include "zx279132_eth.h"
 
@@ -672,12 +674,20 @@ static int zx279132_np_reset_and_init(struct zx279132_eth *eth)
 	set_clr_bits(eth->nppt + 0x2c0014, 0x01ffffffU, 0);
 	set_clr_bits(eth->nppt + 0x2c0018, 0x0fffffffU, 0);
 
-	/* Ensure GREG BP size/threshold & U-Boot golden ISU/ODMA state */
+	/* Vendor np.ko sipc_init(): rxsop_fifo_gap_cfg = 0x1042 (prevents early SDET backpressure) */
+	nppt_w(eth, 0x04010, 0x00001042U);
+
+	/* Ensure GREG BP size/threshold & vendor ISU/ODMA state */
 	nppt_w(eth, 0x0068, 0x28000800U);
 	nppt_w(eth, 0x006c, 0x000005eeU);
 	nppt_w(eth, 0x20078, 0x000005eeU);
+	/* Vendor np.ko isu_init(): reset ISU rings and set DWRR weights (2,2,1,1) */
+	nppt_w(eth, 0x10004, 0x7U);
+	ret = readl_poll_timeout(eth->nppt + 0x10004, v, !(v & 0x7U), 1, 5000);
+	if (ret)
+		dev_warn(eth->dev, "ISU ring init timeout (0x%08x)\n", v);
 	nppt_w(eth, 0x10000, 0x0aU);
-	nppt_w(eth, 0x10040, 0x01010101U);
+	nppt_w(eth, 0x10040, 0x01010202U);
 	set_clr_bits(eth->nppt + 0x14000, BIT(0), 0);
 
 	/* Vendor greg_smac_mask_runt_err(): mask runt errors on SMAC0..3/6 & XMAC0/1 */
@@ -830,19 +840,101 @@ static void *zx279132_alloc_bp_pool(struct device *dev, size_t size,
 	return dmam_alloc_coherent(dev, size, pa, GFP_KERNEL);
 }
 
+#define ZX_DDR_BASE_PA		0x80000000ULL
+#define ZX_DDR_BASE_PFN		PHYS_PFN(ZX_DDR_BASE_PA)
+#define ZX_DDR_MAX_PFNS		0x80000U
+
+static struct page *zx279132_alloc_norm_page(struct zx279132_eth *eth,
+					     u32 *pa_out)
+{
+	struct page *page;
+	dma_addr_t dma;
+	u32 rel_pfn;
+
+	page = page_pool_dev_alloc_pages(eth->norm_page_pool);
+	if (unlikely(!page))
+		return NULL;
+
+	dma = page_pool_get_dma_addr(page);
+	if (unlikely(upper_32_bits(dma) || dma < ZX_DDR_BASE_PA ||
+		     (dma & ~PAGE_MASK))) {
+		page_pool_put_full_page(eth->norm_page_pool, page, false);
+		return NULL;
+	}
+
+	rel_pfn = (u32)(PHYS_PFN(dma) - ZX_DDR_BASE_PFN);
+	if (unlikely(rel_pfn >= ZX_DDR_MAX_PFNS ||
+		     __test_and_set_bit(rel_pfn, eth->norm_in_hw))) {
+		page_pool_put_full_page(eth->norm_page_pool, page, false);
+		return NULL;
+	}
+
+	*pa_out = (u32)dma;
+	return page;
+}
+
+static void zx279132_cleanup_norm_pool(struct zx279132_eth *eth)
+{
+	unsigned long bit;
+
+	if (!eth->norm_page_pool)
+		return;
+
+	if (eth->norm_in_hw) {
+		for_each_set_bit(bit, eth->norm_in_hw, ZX_DDR_MAX_PFNS) {
+			__clear_bit(bit, eth->norm_in_hw);
+			page_pool_put_full_page(eth->norm_page_pool,
+						pfn_to_page(ZX_DDR_BASE_PFN + bit),
+						false);
+		}
+	}
+
+	page_pool_destroy(eth->norm_page_pool);
+	eth->norm_page_pool = NULL;
+}
+
+void zx279132_eth_set_wifi_dev(struct zx279132_eth *eth, u8 slot,
+			       struct net_device *dev, u8 band)
+{
+	if (!eth || slot >= ZX_WIFI_MAX_SLOTS)
+		return;
+
+	WRITE_ONCE(eth->wifi_slot_band[slot], band ? 1U : 0U);
+	rcu_assign_pointer(eth->wifi_devs[slot], dev);
+}
+
 static int zx279132_idm_init(struct zx279132_eth *eth)
 {
 	struct device *dev = eth->dev;
+	struct page_pool_params pp_params = {
+		.order = 0,
+		.flags = PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV,
+		.pool_size = ZX_BP_RING_DEPTH,
+		.nid = NUMA_NO_NODE,
+		.dev = dev,
+		.napi = &eth->napi,
+		.dma_dir = DMA_FROM_DEVICE,
+		.max_len = ZX_BP_NORM_MAX_LEN,
+		.offset = ZX_RX_HEADROOM,
+	};
 	u32 i, v;
+
+	eth->norm_in_hw = devm_bitmap_zalloc(dev, ZX_DDR_MAX_PFNS, GFP_KERNEL);
+	if (!eth->norm_in_hw)
+		return -ENOMEM;
+
+	eth->norm_page_pool = page_pool_create(&pp_params);
+	if (IS_ERR(eth->norm_page_pool)) {
+		int err = PTR_ERR(eth->norm_page_pool);
+
+		eth->norm_page_pool = NULL;
+		return err;
+	}
 
 	eth->norm_bp_va = dmam_alloc_coherent(dev, ZX_BP_RING_DEPTH * sizeof(__be32),
 					      &eth->norm_bp_pa, GFP_KERNEL);
 	eth->jumbo_bp_va = dmam_alloc_coherent(dev, ZX_BP_RING_DEPTH * sizeof(__be32),
 					       &eth->jumbo_bp_pa, GFP_KERNEL);
-	eth->norm_pool_size = ZX_BP_NORM_CNT * ZX_BP_NORM_STRIDE;
-	eth->norm_pool_va = zx279132_alloc_bp_pool(dev, eth->norm_pool_size,
-						   &eth->norm_pool_pa,
-						   &eth->norm_pool_cached);
 	eth->jumbo_pool_size = ZX_BP_JUMBO_CNT * ZX_BP_JUMBO_STRIDE;
 	eth->jumbo_pool_va = zx279132_alloc_bp_pool(dev, eth->jumbo_pool_size,
 						    &eth->jumbo_pool_pa,
@@ -856,23 +948,32 @@ static int zx279132_idm_init(struct zx279132_eth *eth)
 	eth->rx_rings_va = dmam_alloc_coherent(dev, eth->rx_rings_size,
 					       &eth->rx_rings_pa, GFP_KERNEL);
 
-	if (!eth->norm_bp_va || !eth->jumbo_bp_va || !eth->norm_pool_va ||
+	if (!eth->norm_bp_va || !eth->jumbo_bp_va ||
 	    !eth->jumbo_pool_va || !eth->tx_rings_va || !eth->rx_rings_va) {
 		dev_err(dev, "failed to allocate IDM coherent rings/pools\n");
+		zx279132_cleanup_norm_pool(eth);
 		return -ENOMEM;
 	}
 
 	if (upper_32_bits(eth->norm_bp_pa) || upper_32_bits(eth->jumbo_bp_pa) ||
-	    upper_32_bits(eth->norm_pool_pa + eth->norm_pool_size - 1) ||
 	    upper_32_bits(eth->jumbo_pool_pa + eth->jumbo_pool_size - 1) ||
 	    upper_32_bits(eth->tx_rings_pa) || upper_32_bits(eth->rx_rings_pa)) {
 		dev_err(dev, "IDM coherent allocation above 4 GiB\n");
+		zx279132_cleanup_norm_pool(eth);
 		return -ERANGE;
 	}
 
-	for (i = 0; i < ZX_BP_NORM_CNT; i++)
-		eth->norm_bp_va[i] = cpu_to_be32((u32)(eth->norm_pool_pa +
-						       i * ZX_BP_NORM_STRIDE));
+	for (i = 0; i < ZX_BP_NORM_CNT; i++) {
+		u32 pa;
+
+		if (!zx279132_alloc_norm_page(eth, &pa)) {
+			dev_err(dev, "failed to populate IDM norm page pool (%u/%u)\n",
+				i, ZX_BP_NORM_CNT);
+			zx279132_cleanup_norm_pool(eth);
+			return -ENOMEM;
+		}
+		eth->norm_bp_va[i] = cpu_to_be32(pa);
+	}
 	eth->norm_wr_idx = ZX_BP_NORM_CNT;
 
 	for (i = 0; i < ZX_BP_JUMBO_CNT; i++)
@@ -904,19 +1005,31 @@ static int zx279132_idm_init(struct zx279132_eth *eth)
 	idm_w(eth, IDM_RX_HEADROOM, ZX_RX_HEADROOM);
 	idm_w(eth, 0x10c, 0x100U);
 	idm_w(eth, 0x110, 0x100U);
-	idm_w(eth, 0x010, 0x20U);
+	idm_w(eth, 0x010, 0x80U);
 	for (i = 0x014U; i <= 0x034U; i += 4U)
-		idm_w(eth, i, 0x00010001U);
-	idm_w(eth, 0x038, 0x1000U);
+		idm_w(eth, i, 0x00800080U);
+	idm_w(eth, 0x038, 0xc350U);
 	idm_w(eth, 0x070, 0x3e8U);
-	idm_w(eth, 0x090, 0U);
-	idm_w(eth, 0x094, 0U);
+	idm_w(eth, 0x074, 0x210U);
+	idm_w(eth, 0x090, 0x14U);
+	idm_w(eth, 0x094, 0x1U);
 
 	idm_w(eth, IDM_NORM_BP_RING_PA, (u32)eth->norm_bp_pa);
 	idm_w(eth, IDM_JUMBO_BP_RING_PA, (u32)eth->jumbo_bp_pa);
 	dma_wmb();
-	idm_w(eth, IDM_BP_ADD, ZX_BP_NORM_CNT);
-	idm_w(eth, IDM_BP_ADD, ZX_BP_JUMBO_CNT << 16);
+	{
+		u32 norm_rem = ZX_BP_NORM_CNT;
+		u32 jumbo_rem = ZX_BP_JUMBO_CNT;
+
+		while (norm_rem > 0 || jumbo_rem > 0) {
+			u32 nc = min_t(u32, norm_rem, 0x3ffU);
+			u32 jc = min_t(u32, jumbo_rem, 0x3ffU);
+
+			idm_w(eth, IDM_BP_ADD, nc | (jc << 16));
+			norm_rem -= nc;
+			jumbo_rem -= jc;
+		}
+	}
 	idm_w(eth, 0x0c0, 0);
 
 	idm_w(eth, IDM_CTRL, idm_r(eth, IDM_CTRL) & 0x8fffffffU);
@@ -1623,12 +1736,17 @@ static int zx279132_napi_poll(struct napi_struct *napi, int budget)
 {
 	struct zx279132_eth *eth = container_of(napi, struct zx279132_eth, napi);
 	u32 norm_refill = 0, jumbo_refill = 0;
+	u64 wf_pkts = 0, wf_bytes = 0, wf_drops = 0;
+	u64 wf_b_pkts[2] = { 0, 0 }, wf_b_bytes[2] = { 0, 0 };
+	struct sk_buff_head wifi_tx_list;
 	int work_done = 0;
 	unsigned long flags;
 	u32 pair_reg = 0;
 	u32 q;
 
 	zx279132_tx_reclaim(eth, budget);
+	__skb_queue_head_init(&wifi_tx_list);
+	rcu_read_lock();
 
 	for (q = 0; q < ZX_RX_QUEUES && work_done < budget; q++) {
 		u32 avail, to_proc, i, ack_left, stat;
@@ -1649,8 +1767,10 @@ static int zx279132_napi_poll(struct napi_struct *napi, int budget)
 			u32 idx = eth->rx_idx[q];
 			struct zx279132_idm_rx_desc *desc =
 				&eth->rx_rings_va[q * ZX_RING_DESC_DEPTH + idx];
+			struct page *norm_page = NULL;
+			u32 rel_pfn = 0;
 			u32 buf_pa;
-			u16 len_flags;
+			u16 len_flags, omci_hdr;
 			u32 pkt_len, max_len, offset = 0;
 			bool is_jumbo, is_omci;
 			u8 sport;
@@ -1667,16 +1787,23 @@ static int zx279132_napi_poll(struct napi_struct *napi, int budget)
 			is_jumbo = !!(len_flags & BIT(14));
 			is_omci = !!(len_flags & BIT(15));
 			sport = desc->sport_flags & 0x3fU;
+			omci_hdr = get_unaligned_le16(&desc->extra[2]);
 			desc->buf_pa = 0;
 
 			if (buf_pa) {
 				if (!is_jumbo &&
-				    buf_pa >= (u32)eth->norm_pool_pa) {
-					offset = buf_pa - (u32)eth->norm_pool_pa;
-					if (offset + ZX_BP_NORM_STRIDE <=
-					    eth->norm_pool_size)
-						frame_va = eth->norm_pool_va +
-							   offset + ZX_RX_HEADROOM;
+				    buf_pa >= (u32)ZX_DDR_BASE_PA &&
+				    !(buf_pa & ~PAGE_MASK)) {
+					rel_pfn = (buf_pa >> PAGE_SHIFT) -
+						  (u32)ZX_DDR_BASE_PFN;
+					if (rel_pfn < ZX_DDR_MAX_PFNS &&
+					    __test_and_clear_bit(rel_pfn,
+								 eth->norm_in_hw)) {
+						norm_page = pfn_to_page(ZX_DDR_BASE_PFN +
+									rel_pfn);
+						frame_va = page_address(norm_page) +
+							   ZX_RX_HEADROOM;
+					}
 				} else if (is_jumbo &&
 					   buf_pa >= (u32)eth->jumbo_pool_pa) {
 					offset = buf_pa - (u32)eth->jumbo_pool_pa;
@@ -1688,34 +1815,94 @@ static int zx279132_napi_poll(struct napi_struct *napi, int budget)
 			}
 
 			max_len = is_jumbo ? (ZX_BP_JUMBO_STRIDE - ZX_RX_HEADROOM) :
-					     (ZX_BP_NORM_STRIDE - ZX_RX_HEADROOM);
-			if (frame_va && pkt_len > 0 && pkt_len <= max_len &&
-			    ((is_jumbo && eth->jumbo_pool_cached) ||
-			     (!is_jumbo && eth->norm_pool_cached))) {
-				dma_sync_single_range_for_cpu(eth->dev,
-					is_jumbo ? eth->jumbo_pool_pa :
-						   eth->norm_pool_pa,
-					offset + ZX_RX_HEADROOM,
-					ALIGN(pkt_len, 64), DMA_FROM_DEVICE);
+					     ZX_BP_NORM_MAX_LEN;
+			if (frame_va && pkt_len > 0 && pkt_len <= max_len) {
+				if (!is_jumbo)
+					dma_sync_single_range_for_cpu(eth->dev,
+						buf_pa, ZX_RX_HEADROOM,
+						ALIGN(pkt_len, 64),
+						DMA_FROM_DEVICE);
+				else if (eth->jumbo_pool_cached)
+					dma_sync_single_range_for_cpu(eth->dev,
+						eth->jumbo_pool_pa,
+						offset + ZX_RX_HEADROOM,
+						ALIGN(pkt_len, 64),
+						DMA_FROM_DEVICE);
 			}
-			if (frame_va && is_omci && pkt_len > 0 && pkt_len <= max_len) {
-				u16 gem_id = get_unaligned_le16(&desc->extra[2]);
 
-				rcu_read_lock();
+			if (!is_jumbo && norm_page && !is_omci &&
+			    sport >= ZX_WIFI_SPORT_BASE &&
+			    sport < ZX_WIFI_SPORT_BASE + ZX_WIFI_MAX_SLOTS &&
+			    pkt_len >= ETH_HLEN && pkt_len <= max_len) {
+				u8 wslot = sport - ZX_WIFI_SPORT_BASE;
+				struct net_device *wifi_dev =
+					rcu_dereference(eth->wifi_devs[wslot]);
+
+				if (likely(wifi_dev && netif_running(wifi_dev))) {
+					struct page *new_page;
+					u32 new_pa;
+
+					new_page = zx279132_alloc_norm_page(eth,
+									    &new_pa);
+					if (likely(new_page)) {
+						struct sk_buff *skb =
+							napi_build_skb(page_address(norm_page),
+								       PAGE_SIZE);
+
+						if (likely(skb)) {
+							u8 wb = READ_ONCE(eth->wifi_slot_band[wslot]) & 1U;
+
+							eth->norm_bp_va[eth->norm_wr_idx] =
+								cpu_to_be32(new_pa);
+							eth->norm_wr_idx =
+								(eth->norm_wr_idx + 1U) &
+								(ZX_BP_RING_DEPTH - 1U);
+							norm_refill++;
+							norm_page = NULL;
+
+							skb_mark_for_recycle(skb);
+							skb_reserve(skb, ZX_RX_HEADROOM);
+							__skb_put(skb, pkt_len);
+							skb->dev = wifi_dev;
+							skb_reset_mac_header(skb);
+							skb_set_network_header(skb, ETH_HLEN);
+							skb->protocol = eth_hdr(skb)->h_proto;
+							skb->ip_summed = CHECKSUM_UNNECESSARY;
+
+							__skb_queue_tail(&wifi_tx_list, skb);
+							wf_pkts++;
+							wf_bytes += pkt_len;
+							wf_b_pkts[wb]++;
+							wf_b_bytes[wb] += pkt_len;
+						} else {
+							u32 new_pfn = (new_pa >> PAGE_SHIFT) -
+								      (u32)ZX_DDR_BASE_PFN;
+
+							if (new_pfn < ZX_DDR_MAX_PFNS)
+								__clear_bit(new_pfn,
+									    eth->norm_in_hw);
+							page_pool_put_full_page(eth->norm_page_pool,
+										new_page, false);
+							wf_drops++;
+						}
+					} else {
+						wf_drops++;
+					}
+				} else {
+					wf_drops++;
+				}
+			} else if (frame_va && is_omci && pkt_len > 0 && pkt_len <= max_len) {
 				pon_ops = rcu_dereference(eth->pon_ops);
 				if (pon_ops && pon_ops->rx_omci)
 					pon_ops->rx_omci(READ_ONCE(eth->pon_priv),
-							 frame_va, pkt_len, gem_id);
-				rcu_read_unlock();
+							 frame_va, pkt_len, omci_hdr);
 			} else if (frame_va && sport == 0U &&
 				   pkt_len >= ETH_HLEN && pkt_len <= max_len) {
-				rcu_read_lock();
 				pon_ops = rcu_dereference(eth->pon_ops);
 				if (pon_ops && pon_ops->rx_data)
 					pon_ops->rx_data(READ_ONCE(eth->pon_priv),
 							 napi, frame_va, pkt_len,
 							 sport, 0, 0, 0, 0);
-				rcu_read_unlock();
 			} else {
 				ndev = (sport < ZX_MAX_NP_PORTS) ?
 				       eth->np_port_to_ndev[sport] : NULL;
@@ -1747,35 +1934,40 @@ static int zx279132_napi_poll(struct napi_struct *napi, int budget)
 				}
 			}
 
-			if (buf_pa) {
-				if (frame_va &&
-				    ((is_jumbo && eth->jumbo_pool_cached) ||
-				     (!is_jumbo && eth->norm_pool_cached))) {
+			if (!is_jumbo && norm_page) {
+				if (frame_va) {
 					u32 sync_len = ALIGN(min_t(u32,
 						max_t(u32, pkt_len, 64U),
 						max_len), 64);
 
 					dma_sync_single_range_for_device(eth->dev,
-						is_jumbo ? eth->jumbo_pool_pa :
-							   eth->norm_pool_pa,
+						buf_pa, ZX_RX_HEADROOM,
+						sync_len, DMA_FROM_DEVICE);
+				}
+				__set_bit(rel_pfn, eth->norm_in_hw);
+				eth->norm_bp_va[eth->norm_wr_idx] =
+					cpu_to_be32(buf_pa);
+				eth->norm_wr_idx =
+					(eth->norm_wr_idx + 1U) &
+					(ZX_BP_RING_DEPTH - 1U);
+				norm_refill++;
+			} else if (is_jumbo && buf_pa) {
+				if (frame_va && eth->jumbo_pool_cached) {
+					u32 sync_len = ALIGN(min_t(u32,
+						max_t(u32, pkt_len, 64U),
+						max_len), 64);
+
+					dma_sync_single_range_for_device(eth->dev,
+						eth->jumbo_pool_pa,
 						offset + ZX_RX_HEADROOM,
 						sync_len, DMA_FROM_DEVICE);
 				}
-				if (!is_jumbo) {
-					eth->norm_bp_va[eth->norm_wr_idx] =
-						cpu_to_be32(buf_pa);
-					eth->norm_wr_idx =
-						(eth->norm_wr_idx + 1U) &
-						(ZX_BP_RING_DEPTH - 1U);
-					norm_refill++;
-				} else {
-					eth->jumbo_bp_va[eth->jumbo_wr_idx] =
-						cpu_to_be32(buf_pa);
-					eth->jumbo_wr_idx =
-						(eth->jumbo_wr_idx + 1U) &
-						(ZX_BP_RING_DEPTH - 1U);
-					jumbo_refill++;
-				}
+				eth->jumbo_bp_va[eth->jumbo_wr_idx] =
+					cpu_to_be32(buf_pa);
+				eth->jumbo_wr_idx =
+					(eth->jumbo_wr_idx + 1U) &
+					(ZX_BP_RING_DEPTH - 1U);
+				jumbo_refill++;
 			}
 
 			work_done++;
@@ -1795,6 +1987,33 @@ static int zx279132_napi_poll(struct napi_struct *napi, int budget)
 	}
 
 	zx279132_bp_flush_refill(eth, norm_refill, jumbo_refill);
+
+	while (!skb_queue_empty(&wifi_tx_list)) {
+		struct sk_buff *skb = __skb_dequeue(&wifi_tx_list);
+
+		if (likely(netif_running(skb->dev))) {
+			dev_queue_xmit(skb);
+		} else {
+			napi_consume_skb(skb, budget);
+			wf_drops++;
+		}
+	}
+	rcu_read_unlock();
+
+	if (wf_pkts) {
+		atomic64_add(wf_pkts, &eth->wifi_fast_pkts);
+		atomic64_add(wf_bytes, &eth->wifi_fast_bytes);
+	}
+	if (wf_drops)
+		atomic64_add(wf_drops, &eth->wifi_fast_drops);
+	if (wf_b_pkts[0]) {
+		atomic64_add(wf_b_pkts[0], &eth->wifi_band_pkts[0]);
+		atomic64_add(wf_b_bytes[0], &eth->wifi_band_bytes[0]);
+	}
+	if (wf_b_pkts[1]) {
+		atomic64_add(wf_b_pkts[1], &eth->wifi_band_pkts[1]);
+		atomic64_add(wf_b_bytes[1], &eth->wifi_band_bytes[1]);
+	}
 
 	if (work_done < budget && napi_complete_done(napi, work_done)) {
 		spin_lock_irqsave(&eth->irq_lock, flags);
@@ -2493,32 +2712,33 @@ static int zx279132_eth_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	eth->napi_dev = alloc_netdev_dummy(0);
+	if (!eth->napi_dev)
+		return -ENOMEM;
+
+	netif_napi_add(eth->napi_dev, &eth->napi, zx279132_napi_poll);
+
 	ret = zx279132_idm_init(eth);
 	if (ret)
-		return ret;
+		goto err_napi;
 
 	for (i = 1; i <= 3; i++)
 		zx279132_smac_init(eth, i);
 
 	ret = zx279132_xmac_init(eth, 1);
 	if (ret)
-		return ret;
+		goto err_napi;
 
 	ret = zx279132_mdio_register(eth);
 	if (ret)
-		return ret;
+		goto err_napi;
 
-	eth->napi_dev = alloc_netdev_dummy(0);
-	if (!eth->napi_dev)
-		return -ENOMEM;
-
-	netif_napi_add(eth->napi_dev, &eth->napi, zx279132_napi_poll);
 	napi_enable(&eth->napi);
 
 	ret = devm_request_irq(dev, eth->irq, zx279132_idm_irq, 0,
 			       "zx279132-idm", eth);
 	if (ret)
-		goto err_napi;
+		goto err_napi_disable;
 
 	ret = zx279132_register_ports(eth);
 	if (ret)
@@ -2550,9 +2770,12 @@ err_free_irq:
 	idm_w(eth, IDM_INT_MASK, 0xffffffffU);
 	nppt_w(eth, NPPT_SIPC_CTRL, 2U);
 	devm_free_irq(dev, eth->irq, eth);
+err_napi_disable:
+	napi_disable(&eth->napi);
 err_napi:
 	hrtimer_cancel(&eth->tx_timer);
-	napi_disable(&eth->napi);
+	zx279132_mac_reset_bits(eth, NPPT_RST_IDM);
+	zx279132_cleanup_norm_pool(eth);
 	netif_napi_del(&eth->napi);
 	free_netdev(eth->napi_dev);
 	return ret;
@@ -2585,6 +2808,8 @@ static void zx279132_eth_remove(struct platform_device *pdev)
 	napi_disable(&eth->napi);
 	netif_napi_del(&eth->napi);
 	free_netdev(eth->napi_dev);
+	zx279132_mac_reset_bits(eth, NPPT_RST_IDM);
+	zx279132_cleanup_norm_pool(eth);
 
 	for (slot = 0; slot < ZX_RING_DESC_DEPTH; slot++) {
 		if (eth->tx_dma[slot])

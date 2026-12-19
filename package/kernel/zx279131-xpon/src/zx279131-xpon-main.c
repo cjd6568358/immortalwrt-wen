@@ -1219,7 +1219,8 @@ static int zx_xpon_debugfs_show(struct seq_file *m, void *unused)
 	}
 	seq_printf(m, "last_ploamd: %*ph\n", 16, xpon->stats.last_ploamd);
 	seq_printf(m, "last_ploamu: %*ph\n", 16, xpon->stats.last_ploamu);
-	if (xpon->pon_serdes && xpon->top_crm && xpon->pon_base) {
+	if (xpon->hw_initialized && xpon->pon_serdes && xpon->top_crm &&
+	    xpon->pon_base) {
 		seq_printf(m, "serdes_68: 0x%08x topcrm_38: 0x%08x topcrm_40: 0x%08x topcrm_4c: 0x%08x\n",
 			   readl(xpon->pon_serdes + 0x68),
 			   readl(xpon->top_crm + 0x38),

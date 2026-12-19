@@ -21,6 +21,11 @@
 
 #include "zx279132_eth.h"
 
+static bool woe_enable = true;
+module_param(woe_enable, bool, 0444);
+MODULE_PARM_DESC(woe_enable,
+		 "Enable direct hardware WOE Wi-Fi TX (default: true)");
+
 /* WOE MMIO register offsets */
 #define WOE_CTRL			0x0000U
 #define WOE_TX_TRIGGERQ_WR_ADDR		0x0044U
@@ -224,7 +229,7 @@ static void zx_woe_hw_setup_engine(struct zx_woe_engine *eng)
 		if (i == 1U)
 			val = 0x80000000U; /* MT_TXD1_LONG_FORMAT */
 		else if (i == 8U)
-			val = 0x00010000U;
+			val = 0x00010080U; /* token=1, flags=MT_CT_INFO_FROM_HOST */
 		else if (i == 9U)
 			val = 0x01000001U; /* nbuf = 1 */
 		else if (i == 16U)
@@ -302,8 +307,8 @@ static void zx_woe_hw_setup_engine(struct zx_woe_engine *eng)
 
 	/* Hardware PCIe WFDMA CPU_IDX trigger & recovery IRQ */
 	writel(eng->trigger_pa, regs + WOE_TX_TRIGGERQ_WR_ADDR);
-	writel(2U, regs + WOE_TX_TRIGGER_THD);
-	writel(10000U, regs + WOE_TX_TRIGGER_TIMEOUT_THD);
+	writel(64U, regs + WOE_TX_TRIGGER_THD);
+	writel(50U, regs + WOE_TX_TRIGGER_TIMEOUT_THD);
 	writel(0U, regs + WOE_RING_PTR_MODE);
 	writel(0U, regs + WOE_TX_INT_STATUS);
 	writel(BIT(1), regs + WOE_TX_MODE_INT_CFG);
@@ -823,6 +828,9 @@ int zx279132_woe_init(struct zx279132_eth *eth, struct platform_device *pdev)
 	struct dentry *dbg_dir;
 	size_t off = 0;
 	int i, ret;
+
+	if (!woe_enable)
+		return -ENODEV;
 
 	mem_np = of_parse_phandle(dev->of_node, "memory-region", 1);
 	if (!mem_np)

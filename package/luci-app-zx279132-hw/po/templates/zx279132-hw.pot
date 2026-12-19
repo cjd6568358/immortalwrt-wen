@@ -228,3 +228,24 @@ msgstr ""
 
 msgid "IRQs: WOE0 %s · WOE1 %s"
 msgstr ""
+
+msgid "No NPU core data"
+msgstr ""
+
+msgid "NPU Cores & Flow Offload"
+msgstr ""
+
+msgid "8× PPU @ %dMHz + 2× WOE"
+msgstr ""
+
+msgid "%s · Hit %s"
+msgstr ""
+
+msgid "%s · HW TX %s"
+msgstr ""
+
+msgid "NPU Micro-Engine Cores (8× PPU 900MHz VLIW + 2× WOE Wi-Fi)"
+msgstr ""
+
+msgid "Dispatch %s · Offload hit %s"
+msgstr ""

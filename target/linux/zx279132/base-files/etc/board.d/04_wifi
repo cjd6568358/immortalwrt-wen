@@ -10,8 +10,8 @@ case "$(board_name)" in
 zte,g7615-cmcc|\
 zte,hx5-fm1pro)
 	ucidef_set_country CN
-	ucidef_set_wireless 2g 'OpenWrt-2.4G' none
-	ucidef_set_wireless 5g 'OpenWrt-5G' none
+	ucidef_set_wireless 2g 'PonWrt-2.4G' none
+	ucidef_set_wireless 5g 'PonWrt-5G' none
 	;;
 esac
 

@@ -11,7 +11,7 @@ function read_text(path) {
 	if (data == null)
 		return null;
 
-	return trim(replace(data, /\x00/g, ''));
+	return trim(join('', split(data, '\x00')));
 }
 
 function read_num(path) {
@@ -487,6 +487,69 @@ function read_optical() {
 	return optical;
 }
 
+function read_zx279132_ppu_fallback(np) {
+	let compat = readfile('/proc/device-tree/compatible') || '';
+
+	if (index(compat, 'zx279132') < 0 || !access('/sbin/devmem', 'x'))
+		return;
+
+	let cmd = 'en=$(/sbin/devmem 0x18090008 32 2>/dev/null); ' +
+		'busy=$(/sbin/devmem 0x18090018 32 2>/dev/null); ' +
+		'[ -z "$en" ] && exit 0; ' +
+		'printf "C %u %u\\n" "$((en & 0xff))" "$((${busy:-0} & 0xff))"; ' +
+		'for m in 0 1 2 3 4 5 6 7; do ' +
+		'  in_lo=$(/sbin/devmem $((0x18092320 + m * 8)) 32 2>/dev/null); ' +
+		'  in_hi=$(/sbin/devmem $((0x18092324 + m * 8)) 32 2>/dev/null); ' +
+		'  out_lo=$(/sbin/devmem $((0x180923e0 + m * 8)) 32 2>/dev/null); ' +
+		'  out_hi=$(/sbin/devmem $((0x180923e4 + m * 8)) 32 2>/dev/null); ' +
+		'  ik_lo=$(/sbin/devmem $((0x18092110 + m * 64)) 32 2>/dev/null); ' +
+		'  ik_hi=$(/sbin/devmem $((0x18092114 + m * 64)) 32 2>/dev/null); ' +
+		'  st_lo=$(/sbin/devmem $((0x18092118 + m * 64)) 32 2>/dev/null); ' +
+		'  st_hi=$(/sbin/devmem $((0x1809211c + m * 64)) 32 2>/dev/null); ' +
+		'  printf "M %d %u %u %u %u %u %u %u %u\\n" "$m" ' +
+		'    "${in_hi:-0}" "${in_lo:-0}" "${out_hi:-0}" "${out_lo:-0}" ' +
+		'    "${ik_hi:-0}" "${ik_lo:-0}" "${st_hi:-0}" "${st_lo:-0}"; ' +
+		'done';
+
+	let proc = popen(cmd, 'r');
+
+	if (!proc)
+		return;
+
+	let out = proc.read('all');
+
+	proc.close();
+
+	if (!out)
+		return;
+
+	for (let line in split(out, '\n')) {
+		let cm = match(line, /^C\s+(\d+)\s+(\d+)$/);
+
+		if (cm) {
+			np.ppu_en_mask = +cm[1];
+			np.ppu_busy_mask = +cm[2];
+			continue;
+		}
+
+		let mm = match(line, /^M\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/);
+
+		if (mm) {
+			let id = +mm[1];
+
+			push(np.cores, {
+				id: id,
+				enabled: ((np.ppu_en_mask >> id) & 1) != 0,
+				busy_now: ((np.ppu_busy_mask >> id) & 1) != 0,
+				in_pkts: (+mm[2]) * 4294967296 + (+mm[3]),
+				out_pkts: (+mm[4]) * 4294967296 + (+mm[5]),
+				ikey_req: (+mm[6]) * 4294967296 + (+mm[7]),
+				hit_pkts: (+mm[8]) * 4294967296 + (+mm[9])
+			});
+		}
+	}
+}
+
 function read_np() {
 	let np = {
 		available: false,
@@ -495,6 +558,12 @@ function read_np() {
 		spa_active: false,
 		ppu_prog_len: 0,
 		ppu_pc_range: '',
+		ppu_cores_count: 8,
+		ppu_clk_mhz: 900,
+		se_clk_mhz: 500,
+		ppu_en_mask: 0xff,
+		ppu_busy_mask: 0,
+		cores: [],
 		flows_active: 0,
 		flows_max: 2048,
 		flows_added: 0,
@@ -527,7 +596,19 @@ function read_np() {
 			'49': 'woe0',
 			'50': 'woe1'
 		},
-		port_hw_bytes: {}
+		port_hw_bytes: {},
+		idm_wifi: {
+			available: false,
+			enabled: false,
+			pool_pages: 0,
+			pkts: 0,
+			bytes: 0,
+			drops: 0,
+			band0_pkts: 0,
+			band0_bytes: 0,
+			band1_pkts: 0,
+			band1_bytes: 0
+		}
 	};
 
 	let text = readfile('/sys/kernel/debug/zx279132-np/offload');
@@ -600,6 +681,34 @@ function read_np() {
 			continue;
 		}
 
+		let pcm = match(line, /^ppu_cluster:\s*cores=(\d+)\s+clk_mhz=(\d+)\s+se_clk_mhz=(\d+)\s+en_mask=(0x[0-9a-fA-F]+|\d+)\s+busy_mask=(0x[0-9a-fA-F]+|\d+)$/);
+
+		if (pcm) {
+			np.ppu_cores_count = +pcm[1];
+			np.ppu_clk_mhz = +pcm[2];
+			np.se_clk_mhz = +pcm[3];
+			np.ppu_en_mask = +pcm[4];
+			np.ppu_busy_mask = +pcm[5];
+			continue;
+		}
+
+		let pmm = match(line, /^ppu_me(\d+):\s*in_pkts=(\d+)\s+out_pkts=(\d+)\s+ikey_req=(\d+)\s+hit_pkts=(\d+)$/);
+
+		if (pmm) {
+			let id = +pmm[1];
+
+			push(np.cores, {
+				id: id,
+				enabled: ((np.ppu_en_mask >> id) & 1) != 0,
+				busy_now: ((np.ppu_busy_mask >> id) & 1) != 0,
+				in_pkts: +pmm[2],
+				out_pkts: +pmm[3],
+				ikey_req: +pmm[4],
+				hit_pkts: +pmm[5]
+			});
+			continue;
+		}
+
 		let phm = match(line, /^port_hw_bytes:\s*(.+)$/);
 
 		if (phm) {
@@ -618,8 +727,29 @@ function read_np() {
 
 				np.port_hw_bytes[pname][dir] = val;
 			}
+			continue;
+		}
+
+		let iwm = match(line, /^idm_wifi:\s*enabled=(\d+)\s+pool_pages=(\d+)\s+pkts=(\d+)\s+bytes=(\d+)\s+drops=(\d+)\s+band0_pkts=(\d+)\s+band0_bytes=(\d+)\s+band1_pkts=(\d+)\s+band1_bytes=(\d+)$/);
+
+		if (iwm) {
+			np.idm_wifi = {
+				available: true,
+				enabled: (+iwm[1]) != 0,
+				pool_pages: +iwm[2],
+				pkts: +iwm[3],
+				bytes: +iwm[4],
+				drops: +iwm[5],
+				band0_pkts: +iwm[6],
+				band0_bytes: +iwm[7],
+				band1_pkts: +iwm[8],
+				band1_bytes: +iwm[9]
+			};
 		}
 	}
+
+	if (length(np.cores) == 0 && np.hw_ready)
+		read_zx279132_ppu_fallback(np);
 
 	return np;
 }

@@ -41,6 +41,90 @@ function formatCount(num) {
 	return String(Math.round(v));
 }
 
+function formatPps(pps) {
+	var v = Number(pps) || 0;
+
+	if (v >= 1000000)
+		return (v / 1000000).toFixed(2) + ' Mpps';
+	if (v >= 1000)
+		return (v / 1000).toFixed(1) + ' Kpps';
+
+	return Math.round(v) + ' pps';
+}
+
+function calcNpuCoreMetrics(prevCore, currCore, dtSec, clkMhz) {
+	if (!prevCore || !currCore || !dtSec || dtSec <= 0) {
+		return {
+			pct: null,
+			pps: 0,
+			hitPps: 0,
+			lookupPps: 0
+		};
+	}
+
+	var dIn = Math.max(0, (currCore.in_pkts || 0) - (prevCore.in_pkts || 0));
+	var dOut = Math.max(0, (currCore.out_pkts || 0) - (prevCore.out_pkts || 0));
+	var dPkts = Math.max(dIn, dOut);
+	var dIkey = Math.max(0, (currCore.ikey_req || 0) - (prevCore.ikey_req || 0));
+	var dHit = Math.max(0, (currCore.hit_pkts || 0) - (prevCore.hit_pkts || 0));
+
+	var pps = dPkts / dtSec;
+	var hitPps = dHit / dtSec;
+	var lookupPps = dIkey / dtSec;
+
+	var estCycles = pps * 1200 + lookupPps * 450 + hitPps * 1350;
+	var rawPct = (estCycles / ((clkMhz || 900) * 1000000)) * 100;
+
+	if ((currCore.busy_now || hitPps >= 100 || pps >= 250) && rawPct < 1)
+		rawPct = 1;
+	if (rawPct < 0)
+		rawPct = 0;
+	if (rawPct > 100)
+		rawPct = 100;
+
+	return {
+		pct: Math.round(rawPct),
+		pps: pps,
+		hitPps: hitPps,
+		lookupPps: lookupPps
+	};
+}
+
+function calcWoeCoreMetrics(prevEng, currEng, dtSec) {
+	if (!prevEng || !currEng || !dtSec || dtSec <= 0) {
+		return {
+			pct: null,
+			pps: 0
+		};
+	}
+
+	var dHw = Math.max(0, (currEng.hw_tx_done || 0) - (prevEng.hw_tx_done || 0));
+	var pps = dHw / dtSec;
+	var cap = (currEng.id === 0) ? 45000 : 150000;
+	var rawPct = (pps / cap) * 100;
+
+	if (pps >= 50 && rawPct < 1)
+		rawPct = 1;
+	if (rawPct < 0)
+		rawPct = 0;
+	if (rawPct > 100)
+		rawPct = 100;
+
+	return {
+		pct: Math.round(rawPct),
+		pps: pps
+	};
+}
+
+function coreFillClass(pct, idx) {
+	if (pct >= 85)
+		return 'zx-hw-fill-danger';
+	if (pct >= 65)
+		return 'zx-hw-fill-warning';
+
+	return idx % 2 === 0 ? 'zx-hw-fill-primary' : 'zx-hw-fill-success';
+}
+
 function formatMbps(mbps) {
 	var v = Number(mbps);
 
@@ -350,10 +434,19 @@ function renderKpiSection(data, prev, dtSec) {
 		E('div', { 'class': 'zx-hw-muted zx-hw-mono' }, optFooter)
 	]);
 
-	/* NP Hardware Offload KPI card */
+	/* NP Hardware Offload & 8-Core NPU KPI card */
 	var np = data.np || {};
 	var prevNp = prev ? (prev.np || null) : null;
 	var npRates = calcNpRates(prevNp, np, dtSec);
+	var npCores = Array.isArray(np.cores) ? np.cores : [];
+	var prevNpCoresMap = {};
+
+	if (prevNp && Array.isArray(prevNp.cores)) {
+		prevNp.cores.forEach(function(c) {
+			prevNpCoresMap[c.id] = c;
+		});
+	}
+
 	var npBadgeText = !np.available ? _('Unavailable') :
 		(np.enabled && np.spa_active ? _('SPA Active') :
 			(np.enabled && np.hw_ready ? _('PPU Ready') : _('Disabled')));
@@ -361,8 +454,37 @@ function renderKpiSection(data, prev, dtSec) {
 		(np.enabled && np.spa_active ? 'zx-hw-badge-primary' :
 			(np.enabled && np.hw_ready ? 'zx-hw-badge-success' : 'zx-hw-badge-warning'));
 	var npCap = np.flows_max || 2048;
-	var npBarPct = np.available && np.flows_active > 0 ?
-		Math.min(100, Math.max(4, Math.round((np.flows_active / npCap) * 100))) : 0;
+
+	var npCorePctSum = 0;
+	var npCorePctCnt = 0;
+	var npCoreRows = npCores.map(function(core, idx) {
+		var m = calcNpuCoreMetrics(prevNpCoresMap[core.id], core, dtSec, np.ppu_clk_mhz);
+		var barWidth = m.pct != null ? m.pct : 0;
+
+		if (m.pct != null) {
+			npCorePctSum += m.pct;
+			npCorePctCnt++;
+		}
+
+		return E('div', { 'class': 'zx-hw-core-row zx-hw-mono' }, [
+			E('span', { 'class': 'zx-hw-core-label' }, 'NPU' + core.id),
+			E('div', { 'class': 'zx-hw-track' }, [
+				E('div', {
+					'class': 'zx-hw-fill ' + coreFillClass(barWidth, idx),
+					'style': 'width:' + barWidth + '%'
+				})
+			]),
+			E('span', { 'class': 'zx-hw-core-pct' }, m.pct != null ? (m.pct + '%') : '--')
+		]);
+	});
+
+	var totalNpuPct = npCorePctCnt > 0 ? Math.round(npCorePctSum / npCorePctCnt) : null;
+	var npTopRightChildren = [
+		E('span', { 'class': 'zx-hw-badge ' + npBadgeCls }, npBadgeText),
+		E('span', { 'class': 'zx-hw-mono' },
+			totalNpuPct != null ? _('Total %d%%').format(totalNpuPct) : _('Sampling...'))
+	];
+
 	var npTotalFooter = !np.available ?
 		_('Requires debugfs zx279132-np') :
 		_('Total ↓ %s · ↑ %s').format(
@@ -370,33 +492,46 @@ function renderKpiSection(data, prev, dtSec) {
 			formatBytes(np.hw_bytes_up || 0)
 		);
 
+	var npBodyNodes = [];
+
+	if (npCoreRows.length > 0) {
+		npBodyNodes.push(E('div', { 'class': 'zx-hw-core-grid' }, npCoreRows));
+	} else {
+		npBodyNodes.push(E('div', { 'class': 'zx-hw-muted' }, _('No NPU core data')));
+	}
+
+	if (np.available) {
+		npBodyNodes.push(E('div', { 'class': 'zx-hw-dir-row zx-hw-mono' }, [
+			E('span', { 'class': 'zx-hw-dir-item' },
+				_('%d / %d flows').format(np.flows_active || 0, npCap)),
+			E('span', { 'class': 'zx-hw-dir-item' }, [
+				E('span', { 'class': 'zx-hw-rx-label' }, '↓ '),
+				E('strong', {}, formatMbps(npRates.dn)),
+				E('span', {}, ' · '),
+				E('span', { 'class': 'zx-hw-tx-label' }, '↑ '),
+				E('strong', {}, formatMbps(npRates.up))
+			])
+		]));
+	} else {
+		npBodyNodes.push(E('div', { 'class': 'zx-hw-muted' }, '--'));
+	}
+
+	var useIdmWifiKpi = !(data.woe && data.woe.available) && np.idm_wifi && np.idm_wifi.available;
+
 	var npCard = E('div', { 'class': 'zx-hw-card' }, [
 		E('div', { 'class': 'zx-hw-card-top' }, [
-			E('span', {}, _('NP Hardware Flow Offload')),
-			E('span', { 'class': 'zx-hw-badge ' + npBadgeCls }, npBadgeText)
+			E('span', {}, _('NPU Cores & Flow Offload')),
+			E('div', { 'class': 'zx-hw-card-top-right' }, npTopRightChildren)
 		]),
 		E('div', { 'class': 'zx-hw-kpi-val zx-hw-mono' },
 			np.available ?
-				_('%d / %d flows').format(np.flows_active || 0, npCap) :
-				_('Not detected')),
-		np.available ? E('div', { 'class': 'zx-hw-dir-row zx-hw-mono' }, [
-			E('span', { 'class': 'zx-hw-dir-item' }, [
-				E('span', { 'class': 'zx-hw-rx-label' }, '↓ ' + _('DN')),
-				E('strong', {}, formatMbps(npRates.dn))
-			]),
-			E('span', { 'class': 'zx-hw-dir-item' }, [
-				E('span', { 'class': 'zx-hw-tx-label' }, '↑ ' + _('UP')),
-				E('strong', {}, formatMbps(npRates.up))
-			])
-		]) : E('div', { 'class': 'zx-hw-muted' }, '--'),
-		E('div', { 'class': 'zx-hw-track' }, [
-			E('div', {
-				'class': 'zx-hw-fill zx-hw-fill-primary',
-				'style': 'width:' + npBarPct + '%'
-			})
-		]),
+				(useIdmWifiKpi ?
+					_('8× PPU @ %dMHz + IDM Zero-Copy Wi-Fi').format(np.ppu_clk_mhz || 900) :
+					_('8× PPU @ %dMHz + 2× WOE').format(np.ppu_clk_mhz || 900)) :
+				_('Not detected'))
+	].concat(npBodyNodes).concat([
 		E('div', { 'class': 'zx-hw-muted zx-hw-mono' }, npTotalFooter)
-	]);
+	]));
 
 	/* Memory KPI card */
 	var mem = data.memory || {};
@@ -428,8 +563,13 @@ function renderKpiSection(data, prev, dtSec) {
 			))
 	]);
 
+	var sideStack = E('div', { 'class': 'zx-hw-kpi-stack' }, [
+		opticalCard,
+		memCard
+	]);
+
 	return E('section', { 'class': 'zx-hw-kpi-grid' }, [
-		cpuCard, opticalCard, npCard, memCard
+		cpuCard, npCard, sideStack
 	]);
 }
 
@@ -553,6 +693,134 @@ function renderPortsAndNpSection(data, prev, dtSec) {
 		if (np.hw_bytes_lan > 0)
 			totalFooterStr += ' · ' + _('LAN: %s').format(formatBytes(np.hw_bytes_lan));
 
+		var npCores = Array.isArray(np.cores) ? np.cores : [];
+		var prevNpCoresMap = {};
+
+		if (prevNp && Array.isArray(prevNp.cores)) {
+			prevNp.cores.forEach(function(c) {
+				prevNpCoresMap[c.id] = c;
+			});
+		}
+
+		var woeData = data.woe || {};
+		var prevWoeData = prev ? (prev.woe || {}) : {};
+		var woeEngs = Array.isArray(woeData.engines) ? woeData.engines : [];
+		var prevWoeEngs = Array.isArray(prevWoeData.engines) ? prevWoeData.engines : [];
+		var woeEngMap = {};
+		var prevWoeEngMap = {};
+
+		woeEngs.forEach(function(eng) {
+			if (eng)
+				woeEngMap[eng.id] = eng;
+		});
+		prevWoeEngs.forEach(function(eng) {
+			if (eng)
+				prevWoeEngMap[eng.id] = eng;
+		});
+
+		var totalNpuPps = 0;
+		var totalHitPps = 0;
+		var npuDetailCards = npCores.map(function(core, idx) {
+			var m = calcNpuCoreMetrics(prevNpCoresMap[core.id], core, dtSec, np.ppu_clk_mhz);
+			var barWidth = m.pct != null ? m.pct : 0;
+
+			totalNpuPps += m.pps;
+			totalHitPps += m.hitPps;
+
+			return E('div', { 'class': 'zx-hw-npu-core' }, [
+				E('div', { 'class': 'zx-hw-npu-core-top zx-hw-mono' }, [
+					E('span', {}, 'NPU' + core.id + ' (ME' + core.id + ')'),
+					E('strong', {}, m.pct != null ? (m.pct + '%') : '--')
+				]),
+				E('div', { 'class': 'zx-hw-track' }, [
+					E('div', {
+						'class': 'zx-hw-fill ' + coreFillClass(barWidth, idx),
+						'style': 'width:' + barWidth + '%'
+					})
+				]),
+				E('div', { 'class': 'zx-hw-muted zx-hw-mono' },
+					_('%s · Hit %s').format(formatPps(m.pps), formatCount(core.hit_pkts || 0)))
+			]);
+		});
+
+		var idmWifi = np.idm_wifi || {};
+		var prevIdmWifi = prevNp ? (prevNp.idm_wifi || {}) : {};
+		var useIdmWifi = !woeData.available && idmWifi.available;
+
+		if (useIdmWifi) {
+			[ { band: 0, label: 'IDM0 (2.4G)', pktsKey: 'band0_pkts', bytesKey: 'band0_bytes' },
+			  { band: 1, label: 'IDM1 (5G)', pktsKey: 'band1_pkts', bytesKey: 'band1_bytes' } ].forEach(function(item, wIdx) {
+				var curPkts = idmWifi[item.pktsKey] || 0;
+				var prevPkts = prevIdmWifi[item.pktsKey] != null ? prevIdmWifi[item.pktsKey] : null;
+				var pps = (dtSec > 0 && prevPkts != null && curPkts >= prevPkts) ?
+					((curPkts - prevPkts) / dtSec) : 0;
+				var pct = Math.min(100, Math.round((pps / 150000) * 100));
+				var barWidth = idmWifi.enabled ? pct : 0;
+				var statusStr = !idmWifi.enabled ? _('Standby') :
+					(prevPkts != null ? (pct + '%') : '--');
+
+				npuDetailCards.push(E('div', { 'class': 'zx-hw-npu-core' }, [
+					E('div', { 'class': 'zx-hw-npu-core-top zx-hw-mono' }, [
+						E('span', {}, item.label),
+						E('strong', {}, statusStr)
+					]),
+					E('div', { 'class': 'zx-hw-track' }, [
+						E('div', {
+							'class': 'zx-hw-fill ' + coreFillClass(barWidth, npCores.length + wIdx),
+							'style': 'width:' + barWidth + '%'
+						})
+					]),
+					E('div', { 'class': 'zx-hw-muted zx-hw-mono' },
+						_('%s · HW TX %s').format(
+							formatPps(pps),
+							formatCount(curPkts)
+						))
+				]));
+			});
+		} else {
+			[ { id: 0, label: 'WOE0 (2.4G)' }, { id: 1, label: 'WOE1 (5G)' } ].forEach(function(item, wIdx) {
+				var eng = woeEngMap[item.id] || null;
+				var prevEng = prevWoeEngMap[item.id] || null;
+				var wm = calcWoeCoreMetrics(prevEng, eng, dtSec);
+				var barWidth = (eng && eng.started && wm.pct != null) ? wm.pct : 0;
+				var statusStr = (!eng || !eng.started) ? _('Standby') :
+					(wm.pct != null ? (wm.pct + '%') : '--');
+
+				npuDetailCards.push(E('div', { 'class': 'zx-hw-npu-core' }, [
+					E('div', { 'class': 'zx-hw-npu-core-top zx-hw-mono' }, [
+						E('span', {}, item.label),
+						E('strong', {}, statusStr)
+					]),
+					E('div', { 'class': 'zx-hw-track' }, [
+						E('div', {
+							'class': 'zx-hw-fill ' + coreFillClass(barWidth, npCores.length + wIdx),
+							'style': 'width:' + barWidth + '%'
+						})
+					]),
+					E('div', { 'class': 'zx-hw-muted zx-hw-mono' },
+						_('%s · HW TX %s').format(
+							formatPps(wm.pps),
+							formatCount(eng ? (eng.hw_tx_done || 0) : 0)
+						))
+				]));
+			});
+		}
+
+		var npuCoresBox = E('div', { 'class': 'zx-hw-npu-box' }, [
+			E('div', { 'class': 'zx-hw-npu-head' }, [
+				E('span', { 'class': 'zx-hw-pp-title' },
+					useIdmWifi ?
+						_('NPU Micro-Engine Cores (8× PPU 900MHz VLIW + IDM Zero-Copy Wi-Fi)') :
+						_('NPU Micro-Engine Cores (8× PPU 900MHz VLIW + 2× WOE Wi-Fi)')),
+				E('span', { 'class': 'zx-hw-muted zx-hw-mono' },
+					_('Dispatch %s · Offload hit %s').format(
+						formatPps(totalNpuPps),
+						formatPps(totalHitPps)
+					))
+			]),
+			E('div', { 'class': 'zx-hw-npu-grid' }, npuDetailCards)
+		]);
+
 		npBox = E('div', { 'class': 'zx-hw-pp-box' }, [
 			E('div', { 'class': 'zx-hw-pp-head' }, [
 				E('span', { 'class': 'zx-hw-pp-title' },
@@ -568,6 +836,7 @@ function renderPortsAndNpSection(data, prev, dtSec) {
 						_('ERAM Capacity') + ': ' + _('%d flows (256×8)').format(npCap))
 				])
 			]),
+			npuCoresBox,
 			E('div', { 'class': 'zx-hw-pp-grid' }, [
 				E('div', { 'class': 'zx-hw-pp-card' }, [
 					E('div', { 'class': 'zx-hw-muted' }, _('ERAM Hash Table (256 buckets × 8 ways)')),
@@ -661,9 +930,62 @@ function renderPortsAndNpSection(data, prev, dtSec) {
 		]);
 	}
 
+	var idmWifiInfo = np.idm_wifi || {};
+	var useIdmWifiBox = !woe.available && idmWifiInfo.available;
 	var woeBox;
 
-	if (!woe.available) {
+	if (useIdmWifiBox) {
+		var idmBadgeCls = idmWifiInfo.enabled ? 'zx-hw-badge-success' : 'zx-hw-badge-warning';
+		var idmBadgeState = idmWifiInfo.enabled ? _('Active') : _('Standby');
+
+		woeBox = E('div', { 'class': 'zx-hw-pp-box' }, [
+			E('div', { 'class': 'zx-hw-pp-head' }, [
+				E('span', { 'class': 'zx-hw-pp-title' },
+					_('IDM Zero-Copy Wi-Fi Hardware Offload (NP PPU → IDM PagePool → mac80211 AQL → MT7916)')),
+				E('div', { 'class': 'zx-hw-pp-badges' }, [
+					E('span', { 'class': 'zx-hw-badge ' + idmBadgeCls }, 'IDM0 2.4G: ' + idmBadgeState),
+					E('span', { 'class': 'zx-hw-badge ' + idmBadgeCls }, 'IDM1 5G: ' + idmBadgeState)
+				])
+			]),
+			E('div', { 'class': 'zx-hw-pp-grid' }, [
+				E('div', { 'class': 'zx-hw-pp-card' }, [
+					E('div', { 'class': 'zx-hw-muted' }, _('IDM0 (2.4 GHz · Zero-Copy PagePool)')),
+					E('div', { 'class': 'zx-hw-pp-val zx-hw-mono' },
+						_('TX %s · %s').format(
+							formatCount(idmWifiInfo.band0_pkts || 0),
+							formatBytes(idmWifiInfo.band0_bytes || 0)
+						)),
+					E('div', { 'class': 'zx-hw-muted zx-hw-mono' },
+						'NP PPU -> IDM QID 0x193 -> mac80211 fq_codel + AQL')
+				]),
+				E('div', { 'class': 'zx-hw-pp-card' }, [
+					E('div', { 'class': 'zx-hw-muted' }, _('IDM1 (5 GHz · Zero-Copy PagePool)')),
+					E('div', { 'class': 'zx-hw-pp-val zx-hw-mono' },
+						_('TX %s · %s').format(
+							formatCount(idmWifiInfo.band1_pkts || 0),
+							formatBytes(idmWifiInfo.band1_bytes || 0)
+						)),
+					E('div', { 'class': 'zx-hw-muted zx-hw-mono' },
+						'NP PPU -> IDM QID 0x193 -> mac80211 fq_codel + AQL')
+				]),
+				E('div', { 'class': 'zx-hw-pp-card' }, [
+					E('div', { 'class': 'zx-hw-muted' }, _('IDM PagePool & Direct Fastpath')),
+					E('div', { 'class': 'zx-hw-pp-val zx-hw-mono' },
+						_('%d pages · %s').format(
+							idmWifiInfo.pool_pages || 2048,
+							formatBytes(idmWifiInfo.bytes || 0)
+						)),
+					E('div', { 'class': 'zx-hw-muted zx-hw-mono' },
+						_('Total %s pkts · Drops %s').format(
+							formatCount(idmWifiInfo.pkts || 0),
+							formatCount(idmWifiInfo.drops || 0)
+						)),
+					E('div', { 'class': 'zx-hw-muted zx-hw-mono' },
+						'Ports 32..47 -> napi_build_skb() -> dev_queue_xmit()')
+				])
+			])
+		]);
+	} else if (!woe.available) {
 		woeBox = E('div', { 'class': 'zx-hw-pp-box' }, [
 			E('div', { 'class': 'zx-hw-pp-head' }, [
 				E('span', { 'class': 'zx-hw-pp-title' },
@@ -709,7 +1031,10 @@ function renderPortsAndNpSection(data, prev, dtSec) {
 	return E('section', { 'class': 'zx-hw-panel' }, [
 		E('div', { 'class': 'zx-hw-panel-head' }, [
 			E('h3', {}, _('Physical Network Interfaces & NP Hardware Acceleration')),
-			E('span', { 'class': 'zx-hw-muted zx-hw-mono' }, 'zx279132_eth (NP PPU + XMAC 2.5G + SMAC / GEPHY + WOE)')
+			E('span', { 'class': 'zx-hw-muted zx-hw-mono' },
+				useIdmWifiBox ?
+					'zx279132_eth (NP PPU + XMAC 2.5G + SMAC / GEPHY + IDM Wi-Fi)' :
+					'zx279132_eth (NP PPU + XMAC 2.5G + SMAC / GEPHY + WOE)')
 		]),
 		E('div', { 'class': 'zx-hw-panel-body' }, [
 			E('div', { 'class': 'zx-hw-ports-grid' }, portCards),
@@ -729,10 +1054,11 @@ return view.extend({
 
 		/* Load stylesheet once */
 		if (!document.getElementById('zx279132-hw-css')) {
+			var cssHref = L.resource('view/zx279132-hw/status.css');
 			var link = document.createElement('link');
 			link.id = 'zx279132-hw-css';
 			link.rel = 'stylesheet';
-			link.href = L.resource('view/zx279132-hw/status.css');
+			link.href = cssHref + (cssHref.indexOf('?') >= 0 ? '&' : '?') + 'v=5';
 			document.head.appendChild(link);
 		}
 

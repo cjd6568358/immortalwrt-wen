@@ -1,6 +1,11 @@
 include $(TOPDIR)/rules.mk
 include $(INCLUDE_DIR)/image.mk
 
+AIROHA_USB_STORAGE_PACKAGES := \
+  block-mount blkid usbutils kmod-usb-storage kmod-usb-storage-uas \
+  kmod-fs-ext4 kmod-fs-vfat kmod-fs-exfat kmod-fs-ntfs3 ntfs-3g \
+  kmod-nls-cp437 kmod-nls-iso8859-1 kmod-nls-utf8 kmod-nls-cp936
+
 loadaddr-$(CONFIG_TARGET_airoha_an7581) := 0x80200000
 loadaddr-$(CONFIG_TARGET_airoha_an7583) := 0x80200000
 loadaddr-$(CONFIG_TARGET_airoha_en7523) := 0x80200000

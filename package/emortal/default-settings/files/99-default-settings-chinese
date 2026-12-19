@@ -26,14 +26,15 @@ if uci -q get system.@imm_init[0].opkg_mirror > "/dev/null"; then
 fi
 
 apk_mirror="$(uci -q get system.@imm_init[0].apk_mirror)"
-if [ -z "$apk_mirror" ]; then
-	apk_mirror="https://mirrors.vsean.net/openwrt"
+if [ -z "$apk_mirror" ] || [ "$apk_mirror" = "https://mirrors.vsean.net/openwrt" ]; then
+	apk_mirror="https://mirrors.pku.edu.cn/immortalwrt"
 	uci -q batch <<-EOF
 		set system.@imm_init[0].apk_mirror="$apk_mirror"
 		commit system
 	EOF
 fi
 
-sed -i.bak "s,https://downloads.immortalwrt.org,$apk_mirror,g" "/etc/apk/repositories.d/distfeeds.list"
+sed -i "s,https://downloads.immortalwrt.org,$apk_mirror,g" "/etc/apk/repositories.d/distfeeds.list"
+rm -f "/etc/apk/repositories.d/distfeeds.list.bak"
 
 exit 0

@@ -121,6 +121,10 @@ for (let phy_name, phy in wlan) {
 		if (length(info.radios) > 0)
 			id += `\nset ${s}.radio='${radio.index}'`;
 
+		let default_ssid = (band_name == '2g') ? 'PonWrt-2.4G' :
+				   ((band_name == '5g') ? 'PonWrt-5G' :
+				   ((band_name == '6g') ? 'PonWrt-6G' : 'PonWrt'));
+
 		print(`set ${s}=wifi-device
 set ${s}.type='mac80211'
 set ${s}.${id}
@@ -134,7 +138,7 @@ set ${si}=wifi-iface
 set ${si}.device='${name}'
 set ${si}.network='lan'
 set ${si}.mode='ap'
-set ${si}.ssid='${defaults?.ssid || "ImmortalWrt"}'
+set ${si}.ssid='${defaults?.ssid || default_ssid}'
 set ${si}.encryption='${defaults?.encryption || encryption}'
 set ${si}.key='${defaults?.key || ""}'
 set ${si}.disabled='0'

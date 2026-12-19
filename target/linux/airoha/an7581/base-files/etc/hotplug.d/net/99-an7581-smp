@@ -1,0 +1,11 @@
+#!/bin/sh
+
+[ "$ACTION" = "add" ] || exit 0
+
+case "$DEVICENAME" in
+	phy*-ap*|pon0|lan*)
+		/etc/init.d/an7581-smp start >/dev/null 2>&1 || true
+		;;
+esac
+
+exit 0

@@ -1,0 +1,63 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+
+pin_irq_affinity() {
+	local pattern="$1"
+	local mask="$2"
+	local irq
+
+	for irq in $(awk -v pat="$pattern" '$0 ~ pat { sub(/:/, "", $1); print $1 }' /proc/interrupts 2>/dev/null); do
+		[ -w "/proc/irq/${irq}/smp_affinity" ] && echo "$mask" > "/proc/irq/${irq}/smp_affinity" 2>/dev/null
+	done
+}
+
+apply_smp_tuning() {
+	local rxq ps p
+
+	. /lib/functions.sh
+
+	case "$(board_name)" in
+	znxt,zn504xg-d|\
+	znxt,zn515xg-d)
+		;;
+	*)
+		return 0
+		;;
+	esac
+
+	# Spread QDMA0/QDMA1/NPU-WED1/USB across the 4 Cortex-A53 cores.
+	pin_irq_affinity "airoha_eth\.[0-3]$" "1"
+	pin_irq_affinity "airoha_eth\.[4-7]$" "2"
+	pin_irq_affinity "mt7915-npu-rx|mt7915e$" "4"
+	pin_irq_affinity "xhci-hcd" "8"
+
+	ps="$(uci -q get network.globals.packet_steering)"
+	if [ "$ps" = "0" ]; then
+		[ -w /proc/sys/net/core/rps_sock_flow_entries ] && \
+			echo 0 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null
+
+		for rxq in /sys/class/net/*/queues/rx-*; do
+			[ -d "$rxq" ] || continue
+			[ -w "$rxq/rps_cpus" ] && echo 0 > "$rxq/rps_cpus" 2>/dev/null
+			[ -w "$rxq/rps_flow_cnt" ] && echo 0 > "$rxq/rps_flow_cnt" 2>/dev/null
+		done
+	fi
+
+	if command -v taskset >/dev/null 2>&1; then
+		for p in /proc/[0-9]*; do
+			[ -r "$p/comm" ] || continue
+			case "$(cat "$p/comm" 2>/dev/null)" in
+				mt76-tx*) taskset -pc 3 "${p##*/}" >/dev/null 2>&1 ;;
+			esac
+		done
+	fi
+}
+
+start() {
+	apply_smp_tuning
+}
+
+boot() {
+	start
+}

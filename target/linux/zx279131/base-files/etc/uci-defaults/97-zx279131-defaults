@@ -11,9 +11,11 @@ if uci -q get luci.main >/dev/null 2>&1; then
 	uci -q commit luci
 fi
 
-mkdir -p /etc/apk/repositories.d
-if ! grep -qs 'http://127.0.0.1/kmods/packages.adb' /etc/apk/repositories.d/customfeeds.list; then
-	echo 'http://127.0.0.1/kmods/packages.adb' >> /etc/apk/repositories.d/customfeeds.list
+if [ -f /www/kmods/packages.adb ]; then
+	mkdir -p /etc/apk/repositories.d
+	if ! grep -qs 'http://127.0.0.1/kmods/packages.adb' /etc/apk/repositories.d/customfeeds.list; then
+		echo 'http://127.0.0.1/kmods/packages.adb' >> /etc/apk/repositories.d/customfeeds.list
+	fi
 fi
 
 exit 0

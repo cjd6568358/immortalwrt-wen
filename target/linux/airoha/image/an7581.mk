@@ -226,3 +226,44 @@ define Device/quantum_q1000k-ubi
   SOC := an7581
 endef
 TARGET_DEVICES += quantum_q1000k-ubi
+
+define Device/znxt_zn50xg-d-common
+  DEVICE_VENDOR := ZNXT
+  DEVICE_VARIANT := (UBI)
+  # 0x8a000000 follows NPU/QDMA reserved memory and holds recovery decompression.
+  KERNEL_LOADADDR := 0x8a000000
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  UBOOTENV_IN_UBI := 1
+  KERNEL_IN_UBI := 1
+  KERNEL := kernel-bin | libdeflate-gzip
+  KERNEL_INITRAMFS = kernel-bin | lzma | \
+	fit lzma $$(KDIR)/image-$$(DEVICE_DTS).dtb with-initrd | pad-to 128k
+  KERNEL_INITRAMFS_SUFFIX := -recovery.itb
+  IMAGES := sysupgrade.itb
+  IMAGE/sysupgrade.itb = append-kernel | \
+	fit gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb external-static-with-rootfs | \
+	append-metadata
+endef
+
+define Device/znxt_zn515xg-d
+  $(call Device/znxt_zn50xg-d-common)
+  DEVICE_MODEL := ZN515XG-D
+  DEVICE_DTS := an7581-znxt-zn515xg-d
+  DEVICE_PACKAGES := kmod-gpio-button-hotplug kmod-leds-gpio \
+    kmod-usb3 kmod-usb-ledtrig-usbport kmod-phy-airoha-en8811h \
+    kmod-airoha-en7572 kmod-airoha-xpon airoha-ponctl airoha-pond \
+    kmod-mt7915e kmod-mt7916-firmware znxt-zn515-mt7916-eeprom \
+    airoha-en7581-mt7916-npu-firmware \
+    wpad-openssl iw iwinfo libiwinfo iperf3 \
+    nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES) \
+    fitblk kmod-nft-bridge kmod-nft-offload \
+    openssh-sftp-server htop nano vim less \
+    kmod-sched kmod-tcp-bbr \
+    luci luci-ssl default-settings-chn luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn \
+    luci-app-pon luci-i18n-pon-zh-cn \
+    luci-app-iptv luci-i18n-iptv-zh-cn \
+    omcproxy luci-app-omcproxy luci-i18n-omcproxy-zh-cn \
+    udpxy luci-app-udpxy luci-i18n-udpxy-zh-cn igmpproxy
+endef
+TARGET_DEVICES += znxt_zn515xg-d

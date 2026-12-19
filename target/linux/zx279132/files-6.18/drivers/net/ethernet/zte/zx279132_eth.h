@@ -28,6 +28,7 @@ struct zx279132_ppu_insn {
 
 struct zx279132_np_offload;
 struct zx279132_woe;
+struct page_pool;
 struct platform_device;
 struct dentry;
 
@@ -36,11 +37,18 @@ struct dentry;
 
 /* IDM / BP geometry (matches U-Boot & vendor hardware) */
 #define ZX_BP_RING_DEPTH	4096U
-#define ZX_BP_NORM_CNT		1024U
+#define ZX_BP_NORM_CNT		3840U
 #define ZX_BP_JUMBO_CNT		128U
 #define ZX_BP_NORM_STRIDE	0x0900U
 #define ZX_BP_JUMBO_STRIDE	0x3f00U
 #define ZX_RX_HEADROOM		0x40U
+#define ZX_BP_NORM_MAX_LEN	(ZX_BP_NORM_STRIDE - ZX_RX_HEADROOM)
+
+#define ZX_WIFI_SPORT_BASE	32U
+#define ZX_WIFI_MAX_SLOTS	16U
+#define ZX_WIFI_TRAP_CODE	0x64U
+#define ZX_WIFI_TAG_MAGIC	0x6400U
+#define ZX_WIFI_IDM_QID		0x193U
 
 #define ZX_TX_QUEUES		4U
 #define ZX_RX_QUEUES		24U
@@ -212,10 +220,8 @@ struct zx279132_eth {
 	dma_addr_t jumbo_bp_pa;
 	u32 jumbo_wr_idx;
 
-	void *norm_pool_va;
-	dma_addr_t norm_pool_pa;
-	size_t norm_pool_size;
-	bool norm_pool_cached;
+	struct page_pool *norm_page_pool;
+	unsigned long *norm_in_hw;
 
 	void *jumbo_pool_va;
 	dma_addr_t jumbo_pool_pa;
@@ -247,11 +253,20 @@ struct zx279132_eth {
 	struct zx279132_port *ports[ZX_NR_PORTS];
 	struct net_device *np_port_to_ndev[ZX_MAX_NP_PORTS];
 	int nr_ports;
+	struct net_device __rcu *wifi_devs[ZX_WIFI_MAX_SLOTS];
+	u8 wifi_slot_band[ZX_WIFI_MAX_SLOTS];
+	atomic64_t wifi_fast_pkts;
+	atomic64_t wifi_fast_bytes;
+	atomic64_t wifi_fast_drops;
+	atomic64_t wifi_band_pkts[2];
+	atomic64_t wifi_band_bytes[2];
 	struct zx279132_np_offload *offload;
 	struct zx279132_woe *woe;
 };
 
 struct zx279132_eth *zx279132_eth_get_singleton(void);
+void zx279132_eth_set_wifi_dev(struct zx279132_eth *eth, u8 slot,
+			       struct net_device *dev, u8 band);
 int zx279132_ppu_load_program(struct zx279132_eth *eth, u32 start_pc,
 			      const struct zx279132_ppu_insn *insns,
 			      size_t count);

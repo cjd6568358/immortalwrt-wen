@@ -131,19 +131,41 @@ body.dark .zx-hw-root {
 
 .zx-hw-kpi-grid {
 	display: grid;
-	grid-template-columns: repeat(4, minmax(0, 1fr));
+	grid-template-columns: repeat(3, minmax(0, 1fr));
 	gap: 12px;
 	margin-bottom: 16px;
+}
+
+.zx-hw-kpi-stack {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	min-width: 0;
+}
+
+.zx-hw-kpi-stack > .zx-hw-card {
+	flex: 1;
 }
 
 @media (max-width: 1024px) {
 	.zx-hw-kpi-grid {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
+
+	.zx-hw-kpi-stack {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
 }
 
 @media (max-width: 600px) {
 	.zx-hw-kpi-grid {
+		grid-template-columns: 1fr;
+	}
+
+	.zx-hw-kpi-stack {
+		grid-column: auto;
 		grid-template-columns: 1fr;
 	}
 }
@@ -157,6 +179,10 @@ body.dark .zx-hw-root {
 	flex-direction: column;
 	gap: 8px;
 	min-width: 0;
+}
+
+.zx-hw-card > .zx-hw-muted:last-child {
+	margin-top: auto;
 }
 
 .zx-hw-card-top {
@@ -488,4 +514,65 @@ body.dark .zx-hw-root {
 	font-size: 13px;
 	font-weight: 600;
 	word-break: break-word;
+}
+
+.zx-hw-npu-box {
+	background: var(--zxhw-subcard);
+	border: 1px solid var(--zxhw-border-soft);
+	border-radius: 6px;
+	padding: 11px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.zx-hw-npu-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px 12px;
+}
+
+.zx-hw-npu-grid {
+	display: grid;
+	grid-template-columns: repeat(5, minmax(0, 1fr));
+	gap: 10px;
+}
+
+@media (max-width: 1100px) {
+	.zx-hw-npu-grid {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+}
+
+@media (max-width: 820px) {
+	.zx-hw-npu-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+@media (max-width: 480px) {
+	.zx-hw-npu-grid {
+		grid-template-columns: 1fr;
+	}
+}
+
+.zx-hw-npu-core {
+	background: var(--zxhw-card);
+	border: 1px solid var(--zxhw-border-soft);
+	border-radius: 6px;
+	padding: 8px 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+
+.zx-hw-npu-core-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	font-size: 12px;
 }

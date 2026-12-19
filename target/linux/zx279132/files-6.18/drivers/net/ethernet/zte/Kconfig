@@ -14,6 +14,7 @@ config ZX279132_ETH
 	select PHYLIB
 	select MDIO_BUS
 	select OF_MDIO
+	select PAGE_POOL
 	help
 	  This driver supports the wired Ethernet subsystem (NP, PPS, IDM,
 	  XMAC/XPCS/UNI-SerDes 2.5G and SMAC/GEPHY 1G ports) on ZTE ZX279132.

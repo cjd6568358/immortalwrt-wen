@@ -233,3 +233,51 @@ msgstr "Token 分配: WOE0 %s · WOE1 %s"
 
 msgid "IRQs: WOE0 %s · WOE1 %s"
 msgstr "中断计数: WOE0 %s · WOE1 %s"
+
+msgid "No NPU core data"
+msgstr "无 NPU 核心数据"
+
+msgid "NPU Cores & Flow Offload"
+msgstr "NPU 核心负载与流卸载"
+
+msgid "8× PPU @ %dMHz + 2× WOE"
+msgstr "8× PPU @ %dMHz + 2× WOE"
+
+msgid "%s · Hit %s"
+msgstr "%s · 命中 %s"
+
+msgid "%s · HW TX %s"
+msgstr "%s · 硬转发 %s"
+
+msgid "NPU Micro-Engine Cores (8× PPU 900MHz VLIW + 2× WOE Wi-Fi)"
+msgstr "NPU 多核微引擎负载（8× PPU 900MHz 核心 + 2× WOE 无线引擎）"
+
+msgid "Dispatch %s · Offload hit %s"
+msgstr "分发 %s · 硬加速命中 %s"
+
+msgid "8× PPU @ %dMHz + IDM Zero-Copy Wi-Fi"
+msgstr "8× PPU @ %dMHz + IDM 零拷贝无线加速"
+
+msgid "NPU Micro-Engine Cores (8× PPU 900MHz VLIW + IDM Zero-Copy Wi-Fi)"
+msgstr "NPU 多核微引擎负载（8× PPU 900MHz 核心 + IDM 零拷贝无线）"
+
+msgid "IDM Zero-Copy Wi-Fi Hardware Offload (NP PPU → IDM PagePool → mac80211 AQL → MT7916)"
+msgstr "IDM 零拷贝无线硬件加速（NP PPU → IDM 页池 → mac80211 AQL → MT7916）"
+
+msgid "IDM0 (2.4 GHz · Zero-Copy PagePool)"
+msgstr "IDM0（2.4 GHz · 零拷贝页池）"
+
+msgid "IDM1 (5 GHz · Zero-Copy PagePool)"
+msgstr "IDM1（5 GHz · 零拷贝页池）"
+
+msgid "TX %s · %s"
+msgstr "已发送 %s · %s"
+
+msgid "IDM PagePool & Direct Fastpath"
+msgstr "IDM 页池与零拷贝直通路径"
+
+msgid "%d pages · %s"
+msgstr "%d 页 · %s"
+
+msgid "Total %s pkts · Drops %s"
+msgstr "累计 %s 包 · 丢包 %s"

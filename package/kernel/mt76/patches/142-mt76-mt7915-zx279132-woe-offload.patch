@@ -128,10 +128,12 @@ index 3fbdf2e..ce3aca5 100644
  
  	dma_addr_t desc_dma;
  	struct sk_buff *rx_head;
-@@ -2271,6 +2276,21 @@ static inline bool mt76_queue_is_npu_txfree(struct mt76_queue *q)
+@@ -2271,6 +2276,23 @@ static inline bool mt76_queue_is_npu_txfree(struct mt76_queue *q)
  	return FIELD_GET(MT_QFLAG_WED_TYPE, q->flags) == MT76_WED_Q_TXFREE;
  }
  
++#define MT_ZX_WOE_TOTAL_TOKENS	7168U
++
 +static inline bool mt76_queue_is_zx_woe(struct mt76_queue *q)
 +{
 +	return q->flags & MT_QFLAG_ZX_WOE;
@@ -220,12 +222,20 @@ index aabd373..4b18734 100644
  
  	if (mtk_wed_device_active(&dev->mt76.mmio.wed)) {
  		if (is_mt798x(&dev->mt76))
-@@ -293,6 +331,12 @@ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
+@@ -293,6 +331,20 @@ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
  			mt76_set(dev, MT_WFDMA_HOST_CONFIG,
  				MT_WFDMA_HOST_CONFIG_PDMA_BAND);
  		}
 +
 +		if (dev->mphy.q_tx[0] && mt76_queue_is_zx_woe(dev->mphy.q_tx[0])) {
++			if (wed_reset) {
++				zx279132_woe_ser_enter(0);
++				if (dev->dbdc_support)
++					zx279132_woe_ser_enter(1);
++				zx279132_woe_ser_reset_and_exit(0);
++				if (dev->dbdc_support)
++					zx279132_woe_ser_reset_and_exit(1);
++			}
 +			zx279132_woe_start_band(0);
 +			if (dev->dbdc_support)
 +				zx279132_woe_start_band(1);
@@ -233,7 +243,7 @@ index aabd373..4b18734 100644
  	}
  
  	/* enable interrupts for TX/RX rings */
-@@ -593,6 +637,12 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
+@@ -593,6 +645,12 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
  	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
  	int i;
  
@@ -531,17 +541,3 @@ index d1910b6..5611a5b 100644
  	.net_setup_tc = mt76_wed_net_setup_tc,
  #endif
  	.reconfig_complete = mt7915_reconfig_complete,
-diff --git a/mt7915/mcu.c b/mt7915/mcu.c
-index 7f47fe2..4eaf0a3 100644
---- a/mt7915/mcu.c
-+++ b/mt7915/mcu.c
-@@ -2891,7 +2891,8 @@ int mt7915_mcu_init_firmware(struct mt7915_dev *dev)
- 	if (ret)
- 		return ret;
- 
--	return mt7915_mcu_set_red(dev, mtk_wed_device_active(&dev->mt76.mmio.wed));
-+	return mt7915_mcu_set_red(dev, mtk_wed_device_active(&dev->mt76.mmio.wed) ||
-+				       mt76_dev_is_zx_woe(&dev->mt76));
- }
- 
- int mt7915_mcu_init(struct mt7915_dev *dev)

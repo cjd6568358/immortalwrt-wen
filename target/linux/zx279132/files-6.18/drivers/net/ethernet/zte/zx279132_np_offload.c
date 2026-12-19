@@ -31,6 +31,7 @@
 #include <linux/udp.h>
 #include <linux/unaligned.h>
 #include <linux/zx279132_pon_np.h>
+#include <net/cfg80211.h>
 #include <net/flow_offload.h>
 #include <net/netfilter/nf_flow_table.h>
 #include <net/pkt_cls.h>
@@ -53,6 +54,14 @@
 #define SE_STAT_STAT		0x058818U
 #define SE_STAT_OVF_MODE	0x058848U
 #define SE_STAT_KEY_VLD_CNT	0x05885cU
+
+#define ZX_PPU_NUM_MES			8U
+#define ZX_PPU_ME_ENABLE_MASK		0x090008U
+#define ZX_PPU_ME_BUSY_MASK		0x090018U
+#define ZX_PPU_ME_IKEY_REQ_LO(me)	(0x092110U + ((me) * 0x40U))
+#define ZX_PPU_ME_STAT_REQ_LO(me)	(0x092118U + ((me) * 0x40U))
+#define ZX_PPU_ME_MF_IN_SOP_LO(me)	(0x092320U + ((me) * 0x08U))
+#define ZX_PPU_ME_MF_OUT_SOP_LO(me)	(0x0923e0U + ((me) * 0x08U))
 
 #define ZX_NP_ERAM_SDT_ID	0x10U
 #define ZX_NP_ERAM_BASE_ROW	0x5000U
@@ -153,12 +162,18 @@ struct zx279132_np_offload {
 	u32 ppu_prog_len;
 	u32 flows_active;
 	u32 woe_wcid_mode; /* 0: 0x03ff for 3-addr STA (default), 1: raw wcid */
-	u32 woe_txp_flags; /* default 0x0000 (can test 0x0080 MT_CT_INFO_FROM_HOST) */
+	u32 woe_txp_flags; /* default 0x0080 (MT_CT_INFO_FROM_HOST) */
 	u64 flows_added;
 	u64 flows_deleted;
 	u64 flows_failed;
 	u64 hash_full;
 	char wifi_port_name[ZX279132_WOE_NUM_ENGINES][IFNAMSIZ];
+	struct {
+		bool used;
+		int ifindex;
+		u8 band;
+		char name[IFNAMSIZ];
+	} wifi_slots[ZX_WIFI_MAX_SLOTS];
 
 	u64 retired_pkts_total;
 	u64 retired_bytes_total;
@@ -352,6 +367,8 @@ enum zx_ppu_lbl {
 	LBL_EG_LAN,
 	LBL_EG_WIFI,
 	LBL_EG_WIFI_LEN_OK,
+	LBL_EG_WIFI_IDM,
+	LBL_EG_WIFI_IDM_NO_PAD,
 	LBL_EG_PON_NO_PAD,
 	LBL_COUNT
 };
@@ -1329,8 +1346,9 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	emit_lbl(a, LBL_V6_WRITE_L2);
 	/* sop_out = L3_base - eg_l2_len -> SPR24[15:8] */
 	emit_add(a, true, 24, 8, 10, 8, 27, 8, 8);
-	/* eg_pkt_len = eg_l2_len + l3_tot_len -> SPR29[15:0] */
+	/* eg_pkt_len = eg_l2_len + l3_tot_len -> SPR29[15:0] (clear stale bit 16) */
 	emit_zero32(a, 0);
+	emit_zero32(a, 29);
 	emit_mov(a, 0, 0, 27, 8, 8);
 	emit_add(a, false, 29, 0, 0, 0, 11, 0, 16);
 
@@ -1395,6 +1413,7 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 
 	emit_br_imm(a, LBL_EG_WIFI, 28, 0, 6, ZX279132_WOE_NP_PORT0, false);
 	emit_br_imm(a, LBL_EG_WIFI, 28, 0, 6, ZX279132_WOE_NP_PORT1, false);
+	emit_br_imm(a, LBL_EG_WIFI_IDM, 28, 5, 1, 1, false);
 	emit_br_imm(a, LBL_EG_LAN, 28, 0, 6, 0U, true);
 
 	/* PON Egress: zero-pad frames < 60B, then +4 for SMCT hardware FCS */
@@ -1480,6 +1499,43 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	emit_store_wb(a, 13, 0x029bU);
 	emit_store_wb(a, 5, 0x041bU);
 	emit_store_wb(a, 0, 0x051bU);
+	emit_end_fwd(a);
+
+	/*
+	 * Wi-Fi IDM Zero-Copy CPU Trap Egress (ports 32..47 -> CPU port 15, qid 0x193):
+	 * Zero-pads stripped PPPoE/VLAN frames < 60B to ETH_ZLEN (60B, no +4 FCS),
+	 * clears is_omci (KEY[0x38][16]=0) and drop (KEY[0x50][24]=0), and encodes
+	 * sport = 32 + slot in KEY[0x54][31:26] while preserving KEY[0x50][23:0]
+	 * and KEY[0x54][25:0] so SMCT->IDM releases RAM-IN cells cleanly.
+	 */
+	emit_lbl(a, LBL_EG_WIFI_IDM);
+	emit_add_imm(a, true, 12, 0, 29, 0, 60U, 32);
+	emit_br_imm(a, LBL_EG_WIFI_IDM_NO_PAD, 12, 31, 1, 0, false);
+	emit_add(a, false, 6, 0, 10, 8, 11, 0, 8); /* ptr0 = L3_base + l3_tot_len */
+	emit_zero32(a, 12);
+	emit_nop(a);
+	emit_store_pkt(a, 12, 0, 0, 0, 4);
+	emit_store_pkt(a, 12, 0, 0, 4, 4);
+	emit_store_pkt(a, 12, 0, 0, 8, 4);
+	emit_store_pkt(a, 12, 0, 0, 12, 4);
+	emit_store_pkt(a, 12, 0, 0, 16, 4);
+	emit_store_pkt(a, 12, 0, 0, 20, 4);
+	emit_store_pkt(a, 12, 0, 0, 24, 4);
+	emit_imm(a, 29, 0, 60U, 16);
+
+	emit_lbl(a, LBL_EG_WIFI_IDM_NO_PAD);
+	emit_load_key(a, 12, 0x38U, 4);
+	emit_nop(a);
+	emit_imm(a, 12, 16, 0U, 1);        /* KEY[0x38][16] (is_omci) = 0 */
+	emit_imm(a, 3, 2, 15U, 6);         /* KEY[0x28][7:2] (outport) = 15 */
+	emit_mov(a, 5, 18, 29, 0, 14);     /* KEY[0x40][31:18] (pkt_len) = eg_pkt_len */
+	emit_imm(a, 0, 24, 0U, 1);         /* KEY[0x50][24] (drop) = 0; preserve [23:0] */
+	emit_mov(a, 1, 26, 28, 0, 6);      /* KEY[0x54][31:26] (sport) = 32 + slot; preserve [25:0] */
+	emit_store_wb(a, 12, 0x039bU);
+	emit_store_wb(a, 5, 0x041bU);
+	emit_store_wb(a, 2, 0x011bU);
+	emit_store_wb(a, 3, 0x029bU);
+	emit_store_wb(a, 1, 0x051fU);
 	emit_end_fwd(a);
 
 	return zx_np_asm_resolve(a);
@@ -1671,6 +1727,78 @@ static int zx_np_map_port(struct zx279132_eth *eth, const struct net_device *dev
 	return -EOPNOTSUPP;
 }
 
+static bool zx_np_is_wifi_netdev(const struct net_device *dev, u8 *band)
+{
+	struct wireless_dev *wdev;
+	struct wiphy *wiphy;
+	u8 b = 0;
+
+	if (!dev || !dev->ieee80211_ptr || !dev->ieee80211_ptr->wiphy)
+		return false;
+
+	wdev = dev->ieee80211_ptr;
+	wiphy = wdev->wiphy;
+	if (wdev->links[0].ap.chandef.chan) {
+		if (wdev->links[0].ap.chandef.chan->band != NL80211_BAND_2GHZ)
+			b = 1;
+	} else if (wdev->u.ap.preset_chandef.chan) {
+		if (wdev->u.ap.preset_chandef.chan->band != NL80211_BAND_2GHZ)
+			b = 1;
+	} else if (wdev->u.mesh.chandef.chan) {
+		if (wdev->u.mesh.chandef.chan->band != NL80211_BAND_2GHZ)
+			b = 1;
+	} else if (!wiphy->bands[NL80211_BAND_2GHZ] &&
+		   (wiphy->bands[NL80211_BAND_5GHZ] ||
+		    wiphy->bands[NL80211_BAND_6GHZ])) {
+		b = 1;
+	}
+	if (band)
+		*band = b;
+	return true;
+}
+
+static int zx_np_acquire_wifi_slot_locked(struct zx279132_np_offload *offload,
+					  struct net_device *dev, u8 *slot_out)
+{
+	u8 band = 0;
+	u32 s;
+
+	if (!zx_np_is_wifi_netdev(dev, &band))
+		return -EOPNOTSUPP;
+
+	for (s = 0; s < ZX_WIFI_MAX_SLOTS; s++) {
+		if (offload->wifi_slots[s].used &&
+		    offload->wifi_slots[s].ifindex == dev->ifindex) {
+			if (offload->wifi_slots[s].band != band ||
+			    strcmp(offload->wifi_slots[s].name, dev->name)) {
+				offload->wifi_slots[s].band = band;
+				strscpy(offload->wifi_slots[s].name, dev->name,
+					IFNAMSIZ);
+				zx279132_eth_set_wifi_dev(offload->eth, (u8)s,
+							  dev, band);
+			}
+			*slot_out = (u8)s;
+			return 0;
+		}
+	}
+
+	for (s = 0; s < ZX_WIFI_MAX_SLOTS; s++) {
+		if (!offload->wifi_slots[s].used) {
+			offload->wifi_slots[s].used = true;
+			offload->wifi_slots[s].ifindex = dev->ifindex;
+			offload->wifi_slots[s].band = band;
+			strscpy(offload->wifi_slots[s].name, dev->name,
+				IFNAMSIZ);
+			zx279132_eth_set_wifi_dev(offload->eth, (u8)s, dev,
+						  band);
+			*slot_out = (u8)s;
+			return 0;
+		}
+	}
+
+	return -ENOSPC;
+}
+
 static int zx_np_map_wifi_egress(const struct zx279132_np_offload *offload,
 				 const struct net_device *outdev,
 				 const u8 *dmac, u8 *port_out,
@@ -1791,6 +1919,7 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 	u16 rx_pppoe_sid = 0, tx_pppoe_sid = 0;
 	u8 in_port = 0, out_port = 0;
 	bool in_is_pon = false, out_is_pon = false, out_is_wifi = false;
+	bool out_is_wifi_idm = false;
 	u8 tcont_idx = 0;
 	u16 gem_id = 0, eg_qid = 0;
 	u32 wifi_txd1 = 0, wifi_txp_flags = 0, wifi_txp_dw9 = 0;
@@ -2013,12 +2142,24 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 
 	ret = zx_np_map_port(eth, outdev, &out_port, &out_is_pon);
 	if (ret) {
-		ret = zx_np_map_wifi_egress(offload, outdev, eth_buf + 0,
-					    &out_port, &eg_qid, &wifi_txd1,
-					    &wifi_txp_flags, &wifi_txp_dw9);
-		if (ret)
-			goto out_put_in;
-		out_is_wifi = true;
+		if (!zx279132_woe_available()) {
+			if (tx_vlan || tx_pppoe ||
+			    !zx_np_is_wifi_netdev(outdev, NULL)) {
+				ret = -EOPNOTSUPP;
+				goto out_put_in;
+			}
+			out_is_wifi = true;
+			out_is_wifi_idm = true;
+		} else {
+			ret = zx_np_map_wifi_egress(offload, outdev, eth_buf + 0,
+						    &out_port, &eg_qid,
+						    &wifi_txd1,
+						    &wifi_txp_flags,
+						    &wifi_txp_dw9);
+			if (ret)
+				goto out_put_in;
+			out_is_wifi = true;
+		}
 	}
 
 	if (!is_ipv6) {
@@ -2158,6 +2299,18 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 
 	flow_id = ((u16)bucket << 3) | (u16)free_way;
 
+	if (out_is_wifi_idm) {
+		u8 wifi_slot = 0;
+
+		ret = zx_np_acquire_wifi_slot_locked(offload, outdev,
+						     &wifi_slot);
+		if (ret)
+			goto out_unlock;
+		out_port = ZX_WIFI_SPORT_BASE + wifi_slot;
+		eg_qid = ZX_WIFI_IDM_QID;
+		gem_id = 0;
+	}
+
 	row0[0] = BIT(31) |
 		  (is_ipv6 ? BIT(30) : 0U) |
 		  (rx_vlan ? BIT(29) : 0U) |
@@ -2249,7 +2402,7 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 	entry->in_port = in_port;
 	entry->out_port = out_port;
 	entry->tcont_idx = out_is_pon ? tcont_idx : 0;
-	entry->gem_id = gem_id;
+	entry->gem_id = out_is_pon ? gem_id : 0;
 	entry->rx_vid = rx_vid;
 	entry->tx_vid = tx_vid;
 	entry->tx_pcp = tx_pcp;
@@ -2267,7 +2420,8 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 		entry->dip6 = v6.key->dst;
 	}
 	entry->last_used = jiffies;
-	if (out_is_wifi && out_port >= ZX279132_WOE_NP_PORT0 &&
+	if (out_is_wifi && !out_is_wifi_idm &&
+	    out_port >= ZX279132_WOE_NP_PORT0 &&
 	    out_port < ZX279132_WOE_NP_PORT0 + ZX279132_WOE_NUM_ENGINES)
 		strscpy(offload->wifi_port_name[out_port - ZX279132_WOE_NP_PORT0],
 			outdev->name, IFNAMSIZ);
@@ -2585,6 +2739,8 @@ static int zx_np_netdev_event(struct notifier_block *nb, unsigned long event,
 			mutex_unlock(&offload->lock);
 		} else {
 			struct zx_np_flow_entry *entry, *tmp;
+			bool wifi_slot_freed = false;
+			u32 s;
 
 			mutex_lock(&offload->lock);
 			list_for_each_entry_safe(entry, tmp,
@@ -2594,7 +2750,21 @@ static int zx_np_netdev_event(struct notifier_block *nb, unsigned long event,
 					zx_np_flow_remove_locked(offload,
 								 entry);
 			}
+			if (event == NETDEV_UNREGISTER) {
+				for (s = 0; s < ZX_WIFI_MAX_SLOTS; s++) {
+					if (offload->wifi_slots[s].used &&
+					    offload->wifi_slots[s].ifindex ==
+					    ndev->ifindex) {
+						offload->wifi_slots[s].used = false;
+						zx279132_eth_set_wifi_dev(eth, (u8)s,
+									  NULL, 0);
+						wifi_slot_freed = true;
+					}
+				}
+			}
 			mutex_unlock(&offload->lock);
+			if (wifi_slot_freed)
+				synchronize_net();
 		}
 		break;
 	}
@@ -2602,6 +2772,20 @@ static int zx_np_netdev_event(struct notifier_block *nb, unsigned long event,
 }
 
 /* ---------- DebugFS Interface ---------- */
+
+static u64 zx_np_read_pps_u64(struct zx279132_eth *eth, u32 lo_off)
+{
+	u32 hi1, lo, hi2;
+
+	hi1 = readl(eth->pps + lo_off + 4U);
+	lo = readl(eth->pps + lo_off);
+	hi2 = readl(eth->pps + lo_off + 4U);
+	if (hi1 != hi2) {
+		lo = readl(eth->pps + lo_off);
+		hi1 = hi2;
+	}
+	return ((u64)hi1 << 32) | lo;
+}
 
 static int zx_np_offload_debugfs_show(struct seq_file *m, void *v)
 {
@@ -2700,6 +2884,13 @@ static int zx_np_offload_debugfs_show(struct seq_file *m, void *v)
 			seq_printf(m, " %u=%s", ZX279132_WOE_NP_PORT0 + i,
 				   wname);
 		}
+	} else {
+		for (i = 0; i < ZX_WIFI_MAX_SLOTS; i++) {
+			if (offload->wifi_slots[i].used)
+				seq_printf(m, " %u=%s",
+					   ZX_WIFI_SPORT_BASE + i,
+					   offload->wifi_slots[i].name);
+		}
 	}
 	seq_putc(m, '\n');
 	seq_printf(m, "port_hw_bytes: pon0_rx=%llu pon0_tx=%llu",
@@ -2723,8 +2914,47 @@ static int zx_np_offload_debugfs_show(struct seq_file *m, void *v)
 				   i, offload->snap_port_rx_bytes[p],
 				   i, offload->snap_port_tx_bytes[p]);
 		}
+	} else {
+		for (i = 0; i < ZX_WIFI_MAX_SLOTS; i++) {
+			if (offload->wifi_slots[i].used) {
+				u32 p = ZX_WIFI_SPORT_BASE + i;
+
+				seq_printf(m, " %s_rx=%llu %s_tx=%llu",
+					   offload->wifi_slots[i].name,
+					   offload->snap_port_rx_bytes[p],
+					   offload->wifi_slots[i].name,
+					   offload->snap_port_tx_bytes[p]);
+			}
+		}
 	}
 	seq_putc(m, '\n');
+	if (!zx279132_woe_available()) {
+		seq_printf(m,
+			   "idm_wifi: enabled=1 pool_pages=%u pkts=%llu bytes=%llu drops=%llu band0_pkts=%llu band0_bytes=%llu band1_pkts=%llu band1_bytes=%llu\n",
+			   ZX_BP_NORM_CNT,
+			   (u64)atomic64_read(&eth->wifi_fast_pkts),
+			   (u64)atomic64_read(&eth->wifi_fast_bytes),
+			   (u64)atomic64_read(&eth->wifi_fast_drops),
+			   (u64)atomic64_read(&eth->wifi_band_pkts[0]),
+			   (u64)atomic64_read(&eth->wifi_band_bytes[0]),
+			   (u64)atomic64_read(&eth->wifi_band_pkts[1]),
+			   (u64)atomic64_read(&eth->wifi_band_bytes[1]));
+	}
+
+	seq_printf(m,
+		   "ppu_cluster: cores=%u clk_mhz=900 se_clk_mhz=500 en_mask=0x%02x busy_mask=0x%02x\n",
+		   ZX_PPU_NUM_MES,
+		   readl(eth->pps + ZX_PPU_ME_ENABLE_MASK) & 0xffU,
+		   readl(eth->pps + ZX_PPU_ME_BUSY_MASK) & 0xffU);
+	for (i = 0; i < ZX_PPU_NUM_MES; i++) {
+		seq_printf(m,
+			   "ppu_me%d: in_pkts=%llu out_pkts=%llu ikey_req=%llu hit_pkts=%llu\n",
+			   i,
+			   zx_np_read_pps_u64(eth, ZX_PPU_ME_MF_IN_SOP_LO((u32)i)),
+			   zx_np_read_pps_u64(eth, ZX_PPU_ME_MF_OUT_SOP_LO((u32)i)),
+			   zx_np_read_pps_u64(eth, ZX_PPU_ME_IKEY_REQ_LO((u32)i)),
+			   zx_np_read_pps_u64(eth, ZX_PPU_ME_STAT_REQ_LO((u32)i)));
+	}
 
 	seq_puts(m, "active_flows:\n");
 	list_for_each_entry(entry, &offload->flow_list, list) {
@@ -2836,6 +3066,8 @@ int zx279132_np_offload_init(struct zx279132_eth *eth)
 	INIT_LIST_HEAD(&offload->flow_list);
 	INIT_LIST_HEAD(&offload->block_cb_list);
 	offload->enabled = true;
+	offload->woe_wcid_mode = 0U;
+	offload->woe_txp_flags = 0x0080U;
 
 	ret = zx_np_se_tables_init(offload);
 	if (ret) {
@@ -2930,7 +3162,16 @@ void zx279132_np_offload_exit(struct zx279132_eth *eth)
 	zx_np_flush_all_locked(offload);
 	zx_np_sync_spa_locked(offload);
 	offload->hw_ready = false;
+	{
+		u32 s;
+
+		for (s = 0; s < ZX_WIFI_MAX_SLOTS; s++) {
+			offload->wifi_slots[s].used = false;
+			zx279132_eth_set_wifi_dev(eth, (u8)s, NULL, 0);
+		}
+	}
 	mutex_unlock(&offload->lock);
+	synchronize_net();
 
 	debugfs_remove_recursive(offload->dbg_dir);
 	kfree(offload);

@@ -21,16 +21,62 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-# 默认在 router 模式下剔除的“非路由/无头设备外设”子系统正则
-DEFAULT_ROUTER_DROP_RE = (
+# 默认在 router 模式下剔除的“非路由/无头设备外设 + 光猫不存在的 PCIe Wi-Fi/SATA/服务器网卡”正则
+DEFAULT_ROUTER_DROP_RE = re.compile(
     r"^("
     r"sound.*|snd-.*|video-.*|drm.*|fb.*|backlight.*|"
     r"bluetooth.*|btusb|hidp|rfcomm|bnep|"
     r"can.*|isdn.*|ib-.*|rdma.*|firewire.*|pcmcia.*|"
     r"w1-.*|misc-.*|auxdisplay.*|media-.*|v4l2-.*|"
-    r"speakup.*|accessibility.*"
+    r"speakup.*|accessibility.*|"
+    r"mt7601u|mt7603|mt7610|mt7615|mt7628|mt7630|mt7663.*|mt76x0|mt76x2|"
+    r"mt7921.*|mt7922.*|mt7925.*|mt7990.*|mt7992.*|mt7996.*|"
+    r"ath.*|b43.*|brcm.*|rtl.*|rt2x00.*|rt2800.*|rt2500.*|rt61.*|rt73.*|"
+    r"iwl.*|mwl8k|cw1200.*|aic8800.*|libertas.*|zd1211rw|p54.*|ar5523|at76c50x.*|"
+    r"rtw.*|wl12xx|wil6210|mt76-usb|"
+    r"ata.*|pata.*|sata-.*|"
+    r"3c59x|8139.*|8390|acenic|amd8111|atl1.*|atl2|atlantic|b44|bnx2.*|bnxt.*|"
+    r"dl2k|dmfe|e100|e1000.*|epic100|fealnx|forcedeth|hamachi|i40e|ice|igb.*|ixgb.*|"
+    r"jme|mlx.*|natsemi|ne2k.*|ns83820|pcnet.*|qlcnic|r6040|r8169|r8168|s2io|sb1250|"
+    r"sfc|sis900|skge|sk98lin|sky2|starfire|sundance|sungem|tg3|tlan|tulip|typhoon|"
+    r"via-rhine|via-velocity|vxge|winbond-840|yellowfin|8139cp|8139too|"
+    r"oaf|dahdi.*"
     r")$"
 )
+
+# router 模式下保留的光猫/路由器核心与外设能力白名单
+DEFAULT_ROUTER_KEEP_RE = [
+    re.compile(p)
+    for p in [
+        r"^airoha.*",
+        r"^zx27913[123].*",
+        r"^mt76$",
+        r"^mt76-core$",
+        r"^mt76-connac.*",
+        r"^mt7915e$",
+        r"^mt7915-firmware$",
+        r"^mt7916-firmware$",
+        r"^mt76-firmware$",
+        r"^cfg80211$",
+        r"^mac80211$",
+        r"^compat$",
+        r"^(sch[_-].*|sched.*|act[_-].*|cls[_-].*|em[_-].*|netem|ifb|teql|sfb|fq.*|cake|htb|hfsc)$",
+        r"^(bpf.*|xdp.*|test-run|bpf-test)$",
+        r"^(veth|macvlan|ipvlan|vxlan|bridge|vlan|8021q|bond|dummy|vrf|nlmon)$",
+        r"^(tun|wireguard|ppp.*|pppoe.*|l2tp.*|pptp|gre|gre6|ipip|sit|ip6.*|sctp|dccp|llc|stp)$",
+        r"^(nf.*|nft.*|iptables.*|ipt-.*|ebtables.*|ebt-.*|ipset.*|xt-.*|arptables.*|netfilter.*)$",
+        r"^(br-netfilter|ipt-core|ip6t.*)$",
+        r"^(mii|mdio.*|phy.*|netlink.*|diag|inet-diag|netlink-diag|packet-diag|unix-diag|tcp-bbr|tcp-hybla|tcp-scalable|tcp-vegas|tcp-westwood|tcp-illinois|tcp-cubic)$",
+        r"^(usb-storage.*|uas|scsi.*|sd-mod|sg|libsas|libata.*)$",
+        r"^(fs-.*|nls-.*|loop|dm-.*|md|md-.*|raid.*|ubi.*|mtd.*|nand.*|mmc.*|mtk-sd)$",
+        r"^(f2fs|ext4|vfat|exfat.*|ntfs.*|cifs|nfs.*|overlay|squashfs|xfs|btrfs|autofs|fuse|isofs|udf|hfs.*|jfs|reiserfs|zonefs|erofs)$",
+        r"^(gpio.*|i2c.*|iio.*|spi.*|leds.*|ledtrig.*|hwmon.*|thermal.*|watchdog.*|regmap.*|reset.*|pwm.*|rtc.*|nvmem.*|pps|ptp|clk.*|soc.*|cpufreq.*|devfreq.*|edac.*|extcon.*|pmic.*|mfd.*)$",
+        r"^(gpio-button-hotplug|button-hotplug|input-core|evdev|uinput|input-polldev)$",
+        r"^(crypto-.*|af-alg|echainiv|seqiv|authenc|pcbc|xcb|chacha.*|poly1305|ghash|lzo.*|lz4|lz4hc|zstd|xz|zlib.*|xxhash|libchacha.*|libpoly1305|libblake2s|libcurve25519.*)$",
+        r"^(usb|usb2|usb3|usbcore|usb-common|usb-ledtrig.*|xhci.*|ehci.*|ohci.*|uhci.*|dwc2.*|dwc3.*|usb-serial.*|usb-net.*|r8152|usb-hid.*|hid.*|hid-generic|usbip.*)$",
+        r"^(kernel|kexec|random-trust|cpu.*|arm.*|firmware.*|dm-crypt|dm-mod|dm-integrity|dm-verity|nbd|zram|zsmalloc|cleancache|frontswap|ramoops|pstore.*|pktgen|openvswitch.*|fullconenat.*)$",
+    ]
+]
 
 
 def short(name):
@@ -135,7 +181,7 @@ def main():
 
     drop_res = []
     if args.mode == "router":
-        drop_res.append(re.compile(DEFAULT_ROUTER_DROP_RE))
+        drop_res.append(DEFAULT_ROUTER_DROP_RE)
     if args.extra_drop:
         drop_res.append(re.compile(args.extra_drop))
     extra_keep_re = re.compile(args.extra_keep) if args.extra_keep else None
@@ -153,7 +199,7 @@ def main():
             seed.add(n)
         elif any(r.match(s) for r in drop_res):
             continue
-        else:
+        elif args.mode != "router" or any(r.match(s) for r in DEFAULT_ROUTER_KEEP_RE):
             seed.add(n)
 
     # 依赖闭包：保证所有被保留 kmod 的前置 kmod 依赖同样保留
