@@ -17,6 +17,7 @@ platform_do_upgrade() {
 
 	case "$board" in
 		zte,g7615-cmcc|\
+		zte,g7615-ct|\
 		zte,hx5-fm1pro)
 			nand_do_upgrade "$1"
 			;;

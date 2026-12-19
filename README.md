@@ -36,7 +36,7 @@
 | SoC 型号 | 架构 | 适配状态 | 核心能力说明 |
 | :--- | :--- | :---: | :--- |
 | **ZTE ZX279131** | ARM64 (Cortex-A53) | ✅ 已支持 | 10G PON、`PP` 硬件流卸载、双 PCIe Wi-Fi、USB 3.0/2.0、`luci-app-zx279131-hw` |
-| **ZTE ZX279132** | ARM64 (Cortex-A53) | ✅ 已支持 | GPON、`NP (PPU)` 硬件流卸载、`WOE v1` 无线硬件加速、PVT 温度传感、`luci-app-zx279132-hw` |
+| **ZTE ZX279132** | ARM64 (Cortex-A53) | ✅ 已支持 | 10G XG-PON / GPON、`NP (PPU)` 硬件流卸载、`WOE v1` 无线硬件加速、PVT 温度传感、`luci-app-zx279132-hw` |
 | **ZTE ZX279133** | ARM64 (Cortex-A53) | ✅ 已支持 | 10G XG-PON / GPON、`NP (PPU)` 硬件流卸载、`WOE v2` 无线硬件加速、PVT 温度传感、`luci-app-zx279133-hw` |
 
 ---
@@ -48,6 +48,7 @@
 | **ZTE F7610U / F4610U** | `zte_f7610u` | ZX279131 | 512MB RAM / SPI-NAND | 10G PON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 + USB 2.0 | ✅ 已支持 |
 | **ZTE F7610M0** | `zte_f7610m0` | ZX279131 | 512MB RAM / SPI-NAND | 10G PON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 + USB 2.0 | ✅ 已支持 |
 | **ZTE ZXHN G7615 (CMCC)** | `zte_g7615-cmcc` | ZX279132 | 512MB RAM / SPI-NAND | GPON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
+| **ZTE ZXHN G7615 (CT)** | `zte_g7615-ct` | ZX279132 | 512MB RAM / SPI-NAND | 10G XG-PON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
 | **ZTE HX5-FM1Pro** | `zte_hx5-fm1pro` | ZX279132 | 512MB RAM / SPI-NAND | GPON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
 | **ZTE ZXHN G7615AV5** | `zte_g7615av5` | ZX279133 | 512MB RAM / SPI-NAND | 10G PON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
 | **ZTE ZXHN G7611V2** | `zte_g7611v2` | ZX279133 | 512MB RAM / SPI-NAND | 10G PON + 4×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |

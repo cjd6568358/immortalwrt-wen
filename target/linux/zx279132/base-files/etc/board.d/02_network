@@ -73,6 +73,7 @@ board_config_update
 
 case "$(board_name)" in
 zte,g7615-cmcc|\
+zte,g7615-ct|\
 zte,hx5-fm1pro)
 	ucidef_set_interfaces_lan_wan "lan1 lan2 lan3 lan4" "pon0"
 	lan_mac=$(zte_paramtag_read_mac)

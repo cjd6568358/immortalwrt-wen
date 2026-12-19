@@ -76,6 +76,7 @@ zte_paramtag_read_mac() {
 
 case "$(board_name)" in
 zte,g7615-cmcc|\
+zte,g7615-ct|\
 zte,hx5-fm1pro)
 	mtd_idx=$(find_mtd_index "wlan")
 	[ -n "$mtd_idx" ] || caldata_die "no wlan mtd partition found"

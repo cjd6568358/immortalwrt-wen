@@ -19,8 +19,8 @@ endef
 
 define Device/FitImage
   KERNEL_SUFFIX := -uImage.itb
-  KERNEL = kernel-bin | gzip | fit-zx gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb
-  KERNEL_INITRAMFS = kernel-bin | gzip | fit-zx gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb
+  KERNEL = kernel-bin | libdeflate-gzip | fit-zx gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb
+  KERNEL_INITRAMFS = kernel-bin | libdeflate-gzip | fit-zx gzip $$(KDIR)/image-$$(DEVICE_DTS).dtb
   KERNEL_NAME := Image
 endef
 
