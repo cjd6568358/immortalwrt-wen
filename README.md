@@ -1,10 +1,10 @@
 <div align="center">
 
-# PonWrt (ImmortalWrt) for ZTE ZX279131 / ZX279132 / ZX279133 & Airoha AN7581
+# PonWrt (ImmortalWrt) for ZTE ZX279131 / ZX279132 / ZX279133
 
-**面向 ZTE ZX279131 / ZX279132 / ZX279133 与 Airoha AN7581 系列 PON 光猫平台的开源固件仓库**
+**面向 ZTE ZX279131 / ZX279132 / ZX279133 系列 PON 光猫平台的开源固件仓库**
 
-[![SoC](https://img.shields.io/badge/SoC-ZX279131%20%7C%20ZX279132%20%7C%20ZX279133%20%7C%20AN7581-blue.svg)](#芯片平台支持矩阵)
+[![SoC](https://img.shields.io/badge/SoC-ZX279131%20%7C%20ZX279132%20%7C%20ZX279133-blue.svg)](#芯片平台支持矩阵)
 [![Arch](https://img.shields.io/badge/Arch-AArch64%20(Cortex--A53)-orange.svg)](#核心特性与驱动支持)
 [![Base](https://img.shields.io/badge/Base-ImmortalWrt%20(apk)-brightgreen.svg)](#编译指南)
 [![License](https://img.shields.io/badge/License-GPL--2.0-lightgrey.svg)](#许可协议)
@@ -21,13 +21,13 @@
 
 ## 项目简介
 
-本仓库基于 **ImmortalWrt**（Linux `6.18` / `apk` 包管理器），面向 **ZTE ZX279131 / ZX279132 / ZX279133** 以及 **Airoha AN7581** 系列 ARM64 PON 光猫平台进行深度开源适配与持续维护。
+本仓库基于 **ImmortalWrt**（Linux `6.18` / `apk` 包管理器），面向 **ZTE ZX279131 / ZX279132 / ZX279133** 系列 ARM64 PON 光猫平台进行深度开源适配与持续维护。
 
 默认系统信息：
 - **默认主机名**：`PonWrt`（管理地址 `http://192.168.1.1`，用户名 `root`，默认无密码）
 - **默认 Wi-Fi 名称**：`PonWrt-2.4G` / `PonWrt-5G`
 
-仓库实现了完整的主线化外设驱动、xPON 光模块与 OMCI/OAM 协议栈、有线/无线全链路硬件卸载加速（`PP` / `NP (PPU)` / `WOE v1 & v2` / `PPE + WED + NPU`）、专属 LuCI 硬件状态页、安全双分区 BootWeb 切换以及 `custom-kit` 增强工具套件。
+仓库实现了完整的主线化外设驱动、xPON 光模块与 OMCI/OAM 协议栈、有线/无线全链路硬件卸载加速（`PP` / `NP (PPU)` / `WOE v1 & v2`）、专属 LuCI 硬件状态页、安全双分区 BootWeb 切换以及 `custom-kit` 增强工具套件。
 
 ---
 
@@ -38,7 +38,6 @@
 | **ZTE ZX279131** | ARM64 (Cortex-A53) | ✅ 已支持 | 10G PON、`PP` 硬件流卸载、双 PCIe Wi-Fi、USB 3.0/2.0、`luci-app-zx279131-hw` |
 | **ZTE ZX279132** | ARM64 (Cortex-A53) | ✅ 已支持 | GPON、`NP (PPU)` 硬件流卸载、`WOE v1` 无线硬件加速、PVT 温度传感、`luci-app-zx279132-hw` |
 | **ZTE ZX279133** | ARM64 (Cortex-A53) | ✅ 已支持 | 10G XG-PON / GPON、`NP (PPU)` 硬件流卸载、`WOE v2` 无线硬件加速、PVT 温度传感、`luci-app-zx279133-hw` |
-| **Airoha AN7581** | ARM64 (Cortex-A53) | ✅ 已支持 | 10G PON、`PPE` 硬件流卸载、MT7916 `WED + NPU` 无线硬件加速 |
 
 ---
 
@@ -52,9 +51,8 @@
 | **ZTE HX5-FM1Pro** | `zte_hx5-fm1pro` | ZX279132 | 512MB RAM / SPI-NAND | GPON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
 | **ZTE ZXHN G7615AV5** | `zte_g7615av5` | ZX279133 | 512MB RAM / SPI-NAND | 10G PON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
 | **ZTE ZXHN G7611V2** | `zte_g7611v2` | ZX279133 | 512MB RAM / SPI-NAND | 10G PON + 4×1GbE + MT7916 Wi-Fi 6 + USB 3.0 | ✅ 已支持 |
-| **ZNXT ZN515XG-D** | `znxt_zn515xg-d` | AN7581 | 512MB/1GB RAM / SPI-NAND | 10G PON + 1×2.5GbE + 3×1GbE + MT7916 Wi-Fi 6 (WED/NPU) + USB 3.0 | ✅ 已支持 |
 
-> 💡 同时保留了 ImmortalWrt 上游 `airoha` 子目标（`en7523` / `an7581` / `an7583`）中的原有设备定义。欢迎提交更多设备硬件信息、DTS 或 Pull Request。
+> 💡 欢迎提交更多 ZX279131 / ZX279132 / ZX279133 系列设备硬件信息、DTS 或 Pull Request。
 
 ---
 
@@ -69,11 +67,10 @@
 ### 2. 有线 / 无线全链路硬件加速
 - **ZX279131**：`zx279131_eth` + `zx279131_pp_offload`（`PP` 硬件流卸载）。
 - **ZX279132 / ZX279133**：`zx279132_eth` + `zx279132_np_offload`（`NP PPU + SE_SMMU0`）+ `zx279132_woe`（`WOE v1 / WOE v2` 无线 TX 硬件卸载，已修复 ZX279133 `QMG`/`RED`/`TKPLA` 大流量缓冲回收问题）。
-- **Airoha AN7581**：`PPE` 硬件流卸载 + MT7916 `WED + NPU`（98K 固件）无线加速。
 - **统一网络加速接口**：原生对接 `firewall4` / `nftables` Flowtable 与网桥流表加速（支持 IPv4 / IPv6、PPPoE、VLAN、Wi-Fi 转发），集成 FullCone NAT。
 
 ### 3. xPON 光猫协议栈与 Web 管理
-- **内核光猫驱动**：内置 `kmod-zx279131-xpon`、`kmod-zx279132-xpon`、`kmod-zx279133-xpon` 与 `pon_drivers`（`kmod-airoha-xpon`），支持 Semtech GN28L95 / GN28L96 / GN28L97 等 BOSA 光前端监控与控制。
+- **内核光猫驱动**：内置 `kmod-zx279131-xpon`、`kmod-zx279132-xpon` 与 `kmod-zx279133-xpon`，支持 Semtech GN28L95 / GN28L96 / GN28L97 等 BOSA 光前端监控与控制。
 - **用户态与 LuCI 管理**：集成 [`pon_userspace`](https://github.com/czghzh/openwrt-pon-userspace)（`airoha-pond`、`airoha-ponctl`、`luci-app-pon`），可在 LuCI 网页直接配置运营商注册码、SN、PON 模式、OMCC 版本、PON MAC 覆盖及华为扩展 OMCI ME。
 
 ### 4. 专属 LuCI 硬件状态页
@@ -129,7 +126,6 @@ make menuconfig
 - `ZTE ZX279131 (Cortex-A53)`：`zte_f7610u` / `zte_f7610m0`
 - `ZTE ZX279132 (Cortex-A53)`：`zte_g7615-cmcc` / `zte_hx5-fm1pro`
 - `ZTE ZX279133 (Cortex-A53)`：`zte_g7615av5` / `zte_g7611v2`
-- `Airoha ARMv8`（`an7581`）：`znxt_zn515xg-d`
 
 > 💡 如需开启 **BTF / BPF LSM（`daed` 依赖）** 或生成本机离线签名 `/www/kmods` 软件源，可执行：
 > ```bash
@@ -152,7 +148,7 @@ make -j1 V=s
 
 ### 5. 编译产物说明
 
-编译产物位于 `bin/targets/<target>/<subtarget>/`（如 `bin/targets/zx279133/generic/`、`bin/targets/airoha/an7581/`）：
+编译产物位于 `bin/targets/<target>/<subtarget>/`（如 `bin/targets/zx279131/generic/`、`bin/targets/zx279132/generic/`、`bin/targets/zx279133/generic/`）：
 
 | 文件后缀 | 说明 |
 | :--- | :--- |
@@ -164,9 +160,8 @@ make -j1 V=s
 
 ## 相关仓库
 
-- **BootWeb 引导与救砖**：[czghzh/ZTE-BootWeb](https://github.com/czghzh/ZTE-BootWeb)
+- **BootWeb 引导与救砖**：[czghzh/BootWeb](https://github.com/czghzh/BootWeb)
 - **PON 用户态与 LuCI 管理**：[czghzh/openwrt-pon-userspace](https://github.com/czghzh/openwrt-pon-userspace)
-- **PON 内核驱动**：[czghzh/openwrt-pon-drivers](https://github.com/czghzh/openwrt-pon-drivers)
 - **ImmortalWrt 上游**：[immortalwrt/immortalwrt](https://github.com/immortalwrt/immortalwrt)
 - **PonWrt 上游参考**：[pbs05/ponwrt](https://github.com/pbs05/ponwrt)
 
