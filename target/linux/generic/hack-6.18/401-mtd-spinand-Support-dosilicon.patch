@@ -1,20 +1,17 @@
 From cead43cc5781492f2706eeed1157c8986a216bc9 Mon Sep 17 00:00:00 2001
 From: Jon Lin <jon.lin@rock-chips.com>
 Date: Sun, 17 Oct 2021 09:51:39 +0800
-Subject: [PATCH] mtd: spinand: Support dosilicon
+Subject: [PATCH] mtd: spinand: Support dosilicon and zetta
 
-DS35X1GA, DS35Q2GA, DS35M1GA, DS35M2GA, DS35Q2GB, DS35M1GB
+DS35X1GA, DS35Q2GA, DS35M1GA, DS35M2GA, DS35Q2GB, DS35M1GB,
+DS35Q1GB, DS35Q4GM, DS35Q12B, DS35M12B, DS35Q1GD-IB, DS35M4GB-IB,
+DS35Q4GB-IB, DS35Q12C-IB, DS35M12C-IB, DS35Q2GBS, ZD35Q1GA, ZD35Q2GA
 
-Change-Id: I5aeb0219f01dbe98d36b398e66b94ab31b07788e
+Moved to generic/hack-6.18 and extended with Zetta (0xBA) entries
+used in ZTE ZX27913x ONUs.
+
 Signed-off-by: Jon Lin <jon.lin@rock-chips.com>
 ---
- drivers/mtd/nand/spi/Makefile    |   2 +-
- drivers/mtd/nand/spi/core.c      |   1 +
- drivers/mtd/nand/spi/dosilicon.c | 187 +++++++++++++++++++++++++++++++
- include/linux/mtd/spinand.h      |   1 +
- 4 files changed, 190 insertions(+), 1 deletion(-)
- create mode 100644 drivers/mtd/nand/spi/dosilicon.c
-
 --- a/drivers/mtd/nand/spi/Makefile
 +++ b/drivers/mtd/nand/spi/Makefile
 @@ -1,5 +1,6 @@
@@ -26,17 +23,18 @@ Signed-off-by: Jon Lin <jon.lin@rock-chips.com>
  obj-$(CONFIG_MTD_SPI_NAND) += spinand.o
 --- a/drivers/mtd/nand/spi/core.c
 +++ b/drivers/mtd/nand/spi/core.c
-@@ -1246,6 +1246,7 @@ static const struct nand_ops spinand_ops
- static const struct spinand_manufacturer *spinand_manufacturers[] = {
- 	&alliancememory_spinand_manufacturer,
- 	&ato_spinand_manufacturer,
+@@ -1259,6 +1259,8 @@ static const struct spinand_manufacturer *spinand_manufacturers[] = {
+ 	&toshiba_spinand_manufacturer,
+ 	&winbond_spinand_manufacturer,
+ 	&xtx_spinand_manufacturer,
 +	&dosilicon_spinand_manufacturer,
- 	&esmt_8c_spinand_manufacturer,
- 	&esmt_c8_spinand_manufacturer,
- 	&etron_spinand_manufacturer,
++	&zetta_spinand_manufacturer,
+ };
+ 
+ static int spinand_manufacturer_match(struct spinand_device *spinand,
 --- /dev/null
 +++ b/drivers/mtd/nand/spi/dosilicon.c
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,308 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Copyright (c) 2020 Rockchip Electronics Co., Ltd.
@@ -47,6 +45,7 @@ Signed-off-by: Jon Lin <jon.lin@rock-chips.com>
 +#include <linux/mtd/spinand.h>
 +
 +#define SPINAND_MFR_DOSILICON			0xE5
++#define SPINAND_MFR_ZETTA			0xBA
 +
 +#define DOSICON_STATUS_ECC_MASK			GENMASK(6, 4)
 +#define DOSICON_STATUS_ECC_NO_BITFLIPS		(0 << 4)
@@ -305,6 +304,27 @@ Signed-off-by: Jon Lin <jon.lin@rock-chips.com>
 +		     SPINAND_ECCINFO(&ds35xxgb_ooblayout, ds35xxgb_ecc_get_status)),
 +};
 +
++static const struct spinand_info zetta_spinand_table[] = {
++	SPINAND_INFO("ZD35Q1GA",
++		     SPINAND_ID(SPINAND_READID_METHOD_OPCODE_DUMMY, 0x71),
++		     NAND_MEMORG(1, 2048, 64, 64, 1024, 20, 1, 1, 1),
++		     NAND_ECCREQ(4, 512),
++		     SPINAND_INFO_OP_VARIANTS(&read_cache_variants,
++					      &write_cache_variants,
++					      &update_cache_variants),
++		     SPINAND_HAS_QE_BIT,
++		     SPINAND_ECCINFO(&ds35xxga_ooblayout, NULL)),
++	SPINAND_INFO("ZD35Q2GA",
++		     SPINAND_ID(SPINAND_READID_METHOD_OPCODE_DUMMY, 0x72),
++		     NAND_MEMORG(1, 2048, 64, 64, 2048, 40, 2, 1, 1),
++		     NAND_ECCREQ(4, 512),
++		     SPINAND_INFO_OP_VARIANTS(&read_cache_variants,
++					      &write_cache_variants,
++					      &update_cache_variants),
++		     SPINAND_HAS_QE_BIT,
++		     SPINAND_ECCINFO(&ds35xxga_ooblayout, NULL)),
++};
++
 +static const struct spinand_manufacturer_ops dosilicon_spinand_manuf_ops = {
 +};
 +
@@ -315,13 +335,22 @@ Signed-off-by: Jon Lin <jon.lin@rock-chips.com>
 +	.nchips = ARRAY_SIZE(dosilicon_spinand_table),
 +	.ops = &dosilicon_spinand_manuf_ops,
 +};
++
++const struct spinand_manufacturer zetta_spinand_manufacturer = {
++	.id = SPINAND_MFR_ZETTA,
++	.name = "Zetta",
++	.chips = zetta_spinand_table,
++	.nchips = ARRAY_SIZE(zetta_spinand_table),
++	.ops = &dosilicon_spinand_manuf_ops,
++};
 --- a/include/linux/mtd/spinand.h
 +++ b/include/linux/mtd/spinand.h
-@@ -360,6 +360,7 @@ struct spinand_manufacturer {
- /* SPI NAND manufacturers */
- extern const struct spinand_manufacturer alliancememory_spinand_manufacturer;
- extern const struct spinand_manufacturer ato_spinand_manufacturer;
+@@ -374,6 +374,8 @@ extern const struct spinand_manufacturer skyhigh_spinand_manufacturer;
+ extern const struct spinand_manufacturer toshiba_spinand_manufacturer;
+ extern const struct spinand_manufacturer winbond_spinand_manufacturer;
+ extern const struct spinand_manufacturer xtx_spinand_manufacturer;
 +extern const struct spinand_manufacturer dosilicon_spinand_manufacturer;
- extern const struct spinand_manufacturer esmt_8c_spinand_manufacturer;
- extern const struct spinand_manufacturer esmt_c8_spinand_manufacturer;
- extern const struct spinand_manufacturer etron_spinand_manufacturer;
++extern const struct spinand_manufacturer zetta_spinand_manufacturer;
+ 
+ /**
+  * struct spinand_op_variants - SPI NAND operation variants
