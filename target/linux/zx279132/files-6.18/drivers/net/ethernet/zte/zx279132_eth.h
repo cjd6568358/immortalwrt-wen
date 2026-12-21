@@ -156,6 +156,7 @@ struct zx279132_port {
 	u8 np_port;
 	u8 mac_id;
 	bool is_xmac;
+	u16 miniolt_tpid;
 
 	int link;
 	int speed;
@@ -190,6 +191,8 @@ struct zx279132_eth {
 	struct hrtimer tx_timer;
 	struct mii_bus *mii;
 	struct gpio_desc *phy_reset;
+	bool is_zx279133;
+	bool has_chip201;
 
 	void __iomem *nppt;
 	void __iomem *pps;

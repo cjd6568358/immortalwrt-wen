@@ -18,11 +18,13 @@
 #include <linux/ipv6.h>
 #include <linux/jiffies.h>
 #include <linux/list.h>
+#include <linux/math64.h>
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
 #include <linux/notifier.h>
 #include <linux/ppp_defs.h>
 #include <linux/rcupdate.h>
+#include <linux/sched.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/soc/zte/zx279132_woe.h>
@@ -34,11 +36,33 @@
 #include <net/cfg80211.h>
 #include <net/flow_offload.h>
 #include <net/netfilter/nf_flow_table.h>
+#include <net/netfilter/nf_conntrack.h>
+#include <net/netfilter/nf_conntrack_acct.h>
 #include <net/pkt_cls.h>
 
 #include "zx279132_eth.h"
 
-/* Hardware SE_SMMU0 ERAM (0x5000..0x8fff, 128-bit rows) & SE_STAT (0x9000..0xbfff) */
+#ifndef ZX279133_WOE_NP_PORT0
+#define ZX279133_WOE_NP_PORT0	49U
+#define ZX279133_WOE_NP_PORT1	50U
+#define ZX279133_WOE_EG_QID0	0x1b1U
+#define ZX279133_WOE_EG_QID1	0x1b3U
+#endif
+
+/*
+ * Hardware SE_SMMU0 ERAM (128-bit rows, 12 blocks = 0x0000..0xbfff) & SE_STAT:
+ *   - EX_STAT_CFG=0x6 routes blocks 10..11 (0xa000..0xbfff, 8192 rows) to SE_STAT
+ *   - ZX279133: 1024 buckets x 8 ways = 8192 slots x 4 rows (64 B/flow):
+ *       buckets   0..127  (slots    0..1023) -> ERAM 0x0000..0x0fff (block 0)
+ *       QMG SERAM (never touched)            -> ERAM 0x1000..0x2fff (blocks 1..2)
+ *       buckets 128..1023 (slots 1024..8191) -> ERAM 0x3000..0x9fff (blocks 3..9)
+ *       16 Way-7 slots in buckets 896..911   -> 64-entry (match_dmac, eg_smac) dict
+ *       usable flows_max = 8176
+ *   - ZX279132: 512 buckets x 8 ways = 4096 slots x 4 rows (64 B/flow):
+ *       buckets 0..511 (slots 0..4095)       -> ERAM 0x5000..0x8fff (blocks 5..8)
+ *       64-entry (match_dmac, eg_smac) dict  -> ERAM 0x9000..0x903f (block 9)
+ *       usable flows_max = 4096 (0x0000..0x4fff untouched)
+ */
 #define SE_SMMU0_CMD		0x048004U
 #define SE_SMMU0_ADDR		0x048008U
 #define SE_SMMU0_WDATA(i)	(0x04800cU + ((i) * 4U))
@@ -63,30 +87,52 @@
 #define ZX_PPU_ME_MF_IN_SOP_LO(me)	(0x092320U + ((me) * 0x08U))
 #define ZX_PPU_ME_MF_OUT_SOP_LO(me)	(0x0923e0U + ((me) * 0x08U))
 
-#define ZX_NP_ERAM_SDT_ID	0x10U
-#define ZX_NP_ERAM_BASE_ROW	0x5000U
-#define ZX_NP_FLOW_BUCKETS	256U
-#define ZX_NP_FLOW_WAYS		8U
-#define ZX_NP_FLOW_SLOTS	(ZX_NP_FLOW_BUCKETS * ZX_NP_FLOW_WAYS) /* 2048 */
-#define ZX_NP_FLOW_ROWS		8U
-#define ZX_NP_ERAM_DEPTH_ROWS	(ZX_NP_FLOW_SLOTS * ZX_NP_FLOW_ROWS) /* 16384 */
+#define ZX_NP_ERAM_SDT_ID		0x10U
+#define ZX_NP_FLOW_WAYS			8U
+#define ZX_NP_FLOW_ROWS			4U
+#define ZX_NP_MAX_BUCKETS_133		1024U
+#define ZX_NP_MAX_BUCKETS_132		512U
+#define ZX_NP_MAX_SLOTS			8192U
+#define ZX_NP_MAC_PAIRS_MAX		64U
+#define ZX_NP_133_HOLE_START_SLOT	1024U
+#define ZX_NP_133_HOLE_SKIP_SLOTS	2048U
+#define ZX_NP_133_MAC_RSV_BUCKET_BASE	896U
+#define ZX_NP_133_MAC_RSV_BUCKETS	16U
+#define ZX_NP_132_ERAM_BASE_ROW		0x5000U
+#define ZX_NP_132_MAC_BASE_ROW		0x9000U
 
-#define ZX_NP_STAT_SDT_ID	0x1dU
-#define ZX_NP_STAT_BASE_ROW	0x9000U
-#define ZX_NP_STAT_DEPTH_ROWS	ZX_NP_FLOW_SLOTS /* 2048 128-bit rows */
-#define ZX_NP_STAT_SDT_ENTRIES	(ZX_NP_FLOW_SLOTS * 2U) /* 4096 64-bit counters */
+#define ZX_NP_STAT_SDT_ID		0x1dU
+#define ZX_NP_STAT_BASE_ROW		0xa000U
+#define ZX_NP_EX_STAT_CFG_VAL		0x6U
 
-#define ZX_NP_MAX_PPU_INSNS	1024U
-#define ZX_NP_FLOW_L3_MTU_MAX	1500U
+#define ZX_NP_EVICT_MIN_AGE		(3 * HZ)
+#define ZX_NP_EVICT_IDLE_AGE		(5 * HZ)
+#define ZX_NP_EVICT_MICE_AGE		(5 * HZ)
+#define ZX_NP_EVICT_MICE_MAX_PKTS	32ULL
+#define ZX_NP_EVICT_MICE_MAX_BPS	8192ULL
+#define ZX_NP_EVICT_BUCKET_COOLDOWN	(1 * HZ)
+#define ZX_NP_EVICT_CHAL_TCP_PKTS	8ULL
+#define ZX_NP_EVICT_CHAL_UDP_PKTS	32ULL
+#define ZX_NP_EVICT_CHAL_UDP_BYTES	4096ULL
+
+#define ZX_NP_MAX_PPU_INSNS		2048U
+#define ZX_NP_FLOW_L3_MTU_MAX		1500U
 
 /* Row +0 w2 rewrite flags */
-#define ZX_FLOW_F_BRIDGE	BIT(1)
-#define ZX_FLOW_F_CHECK_DMAC	BIT(2)
-#define ZX_FLOW_F_DPORT_MANGLE	BIT(3)
-#define ZX_FLOW_F_SPORT_MANGLE	BIT(4)
-#define ZX_FLOW_F_DNAT		BIT(5)
-#define ZX_FLOW_F_SNAT		BIT(6)
-#define ZX_FLOW_F_TX_PPPOE	BIT(7)
+#define ZX_FLOW_F_TX_MINIOLT		BIT(0)
+#define ZX_FLOW_F_BRIDGE		BIT(1)
+#define ZX_FLOW_F_TX_VLAN		BIT(2)
+#define ZX_FLOW_F_DPORT_MANGLE		BIT(3)
+#define ZX_FLOW_F_SPORT_MANGLE		BIT(4)
+#define ZX_FLOW_F_DNAT			BIT(5)
+#define ZX_FLOW_F_SNAT			BIT(6)
+#define ZX_FLOW_F_TX_PPPOE		BIT(7)
+
+struct zx_np_mac_pair {
+	u32 refcnt;
+	u8 match_dmac[ETH_ALEN];
+	u8 eg_smac[ETH_ALEN];
+};
 
 struct zx_np_flow_entry {
 	struct hlist_node hnode;
@@ -95,8 +141,9 @@ struct zx_np_flow_entry {
 	const void *block;
 
 	u16 flow_id;
-	u8 bucket;
+	u16 bucket;
 	u8 way;
+	u8 mac_pair_id;
 	bool is_ipv6;
 	bool is_bridge;
 	bool out_is_wifi;
@@ -130,6 +177,10 @@ struct zx_np_flow_entry {
 	u64 total_bytes;
 	u64 snap_packets;
 	u64 snap_bytes;
+	u64 probe_packets;
+	u64 probe_bytes;
+	unsigned long added_jiffies;
+	unsigned long active_jiffies;
 	unsigned long last_used;
 };
 
@@ -143,10 +194,21 @@ struct zx279132_np_offload {
 	struct zx279132_eth *eth;
 	struct mutex lock;
 	spinlock_t se_lock;
-	DECLARE_HASHTABLE(flow_ht, 11);
+	DECLARE_HASHTABLE(flow_ht, 13);
 	struct list_head flow_list;
 	struct list_head block_cb_list;
-	unsigned long slot_used[BITS_TO_LONGS(ZX_NP_FLOW_SLOTS)];
+	unsigned long slot_used[BITS_TO_LONGS(ZX_NP_MAX_SLOTS)];
+	struct zx_np_flow_entry *slots[ZX_NP_MAX_SLOTS];
+	struct zx_np_mac_pair mac_pairs[ZX_NP_MAC_PAIRS_MAX];
+	unsigned long bucket_evict_jiffies[ZX_NP_MAX_BUCKETS_133];
+
+	u32 num_buckets;
+	u32 bucket_bits;
+	u32 total_slots;
+	u32 flows_max;
+	u32 eram_base_row;
+	u32 eram_sdt_depth;
+	u32 stat_depth_rows;
 
 	struct notifier_block netdev_nb;
 	bool nb_registered;
@@ -166,6 +228,7 @@ struct zx279132_np_offload {
 	u64 flows_added;
 	u64 flows_deleted;
 	u64 flows_failed;
+	u64 flows_evicted;
 	u64 hash_full;
 	char wifi_port_name[ZX279132_WOE_NUM_ENGINES][IFNAMSIZ];
 	struct {
@@ -259,52 +322,109 @@ static int zx_np_read_flow_stats(struct zx279132_np_offload *offload,
 	return ret;
 }
 
+static inline u32 zx_np_slot_eram_row(const struct zx279132_np_offload *offload,
+				      u16 flow_id)
+{
+	if (offload->eth->is_zx279133) {
+		u32 eslot = (flow_id < ZX_NP_133_HOLE_START_SLOT) ?
+			    (u32)flow_id :
+			    ((u32)flow_id + ZX_NP_133_HOLE_SKIP_SLOTS);
+
+		return eslot * ZX_NP_FLOW_ROWS;
+	}
+	return ZX_NP_132_ERAM_BASE_ROW + (u32)flow_id * ZX_NP_FLOW_ROWS;
+}
+
+static inline u32
+zx_np_mac_pair_eram_row(const struct zx279132_np_offload *offload, u8 mac_id)
+{
+	if (offload->eth->is_zx279133)
+		return 0x901cU | (((u32)mac_id & 0x3cU) << 3) |
+		       ((u32)mac_id & 0x03U);
+	return ZX_NP_132_MAC_BASE_ROW + (u32)mac_id;
+}
+
+static int zx_np_zero_eram_range(struct zx279132_np_offload *offload,
+				 u32 start_row, u32 end_row)
+{
+	struct zx279132_eth *eth = offload->eth;
+	u32 r = start_row;
+	int ret = 0;
+
+	while (r < end_row) {
+		u32 chunk_end = min(r + 256U, end_row);
+
+		spin_lock_bh(&offload->se_lock);
+		for (; r < chunk_end; r++) {
+			ret = zx_np_eram_write_row_locked(eth, r, 0, 0, 0, 0);
+			if (ret)
+				break;
+		}
+		spin_unlock_bh(&offload->se_lock);
+		if (ret)
+			return ret;
+		cond_resched();
+	}
+	return 0;
+}
+
 static int zx_np_se_tables_init(struct zx279132_np_offload *offload)
 {
 	struct zx279132_eth *eth = offload->eth;
-	u32 r, v;
+	u32 b, v, stat_entries;
 	int ret;
+
+	/* Route SE_SMMU0 blocks 10..11 (0xa000..0xbfff) to SE_STAT; block 9 stays ERAM */
+	spin_lock_bh(&offload->se_lock);
+	writel(ZX_NP_EX_STAT_CFG_VAL, eth->pps + SE_SMMU0_EX_STAT_CFG);
+	writel(0U, eth->pps + SE_STAT_OVF_MODE);
+	spin_unlock_bh(&offload->se_lock);
+
+	/* Zero only flow ERAM and SE_STAT; never touch QMG SERAM (0x1000..0x2fff) */
+	if (eth->is_zx279133) {
+		ret = zx_np_zero_eram_range(offload, 0x0000U, 0x1000U);
+		if (ret)
+			return ret;
+		ret = zx_np_zero_eram_range(offload, 0x3000U, 0xa000U);
+		if (ret)
+			return ret;
+	} else {
+		ret = zx_np_zero_eram_range(offload, ZX_NP_132_ERAM_BASE_ROW,
+					    ZX_NP_132_MAC_BASE_ROW +
+					    ZX_NP_MAC_PAIRS_MAX);
+		if (ret)
+			return ret;
+	}
+	ret = zx_np_zero_eram_range(offload, ZX_NP_STAT_BASE_ROW,
+				    ZX_NP_STAT_BASE_ROW +
+				    offload->stat_depth_rows);
+	if (ret)
+		return ret;
 
 	spin_lock_bh(&offload->se_lock);
 
-	/* Route SE_SMMU0 blocks 9..11 (0x9000..0xbfff) to SE_STAT */
-	writel(0x7U, eth->pps + SE_SMMU0_EX_STAT_CFG);
-	writel(0U, eth->pps + SE_STAT_OVF_MODE);
-
-	/* Zero only free ERAM (0x5000..0x8fff) and SE_STAT (0x9000..0x97ff); never touch QMG (0x3000..0x4fff) */
-	for (r = ZX_NP_ERAM_BASE_ROW;
-	     r < ZX_NP_ERAM_BASE_ROW + ZX_NP_ERAM_DEPTH_ROWS; r++) {
-		ret = zx_np_eram_write_row_locked(eth, r, 0, 0, 0, 0);
-		if (ret)
-			goto out_unlock;
-	}
-	for (r = ZX_NP_STAT_BASE_ROW;
-	     r < ZX_NP_STAT_BASE_ROW + ZX_NP_STAT_DEPTH_ROWS; r++) {
-		ret = zx_np_eram_write_row_locked(eth, r, 0, 0, 0, 0);
-		if (ret)
-			goto out_unlock;
-	}
-
-	/* Register SDT 0x10: type=1 (ERAM), width=3 (128-bit), base=0x5000, depth=16384 */
+	/* Register SDT 0x10: type=1 (ERAM), width=3 (128-bit) */
 	ret = zx_np_smmu0_wait_ready(eth);
 	if (ret)
 		goto out_unlock;
 	writel(ZX_NP_ERAM_SDT_ID, eth->pps + SE_SMMU0_ADDR);
-	writel((ZX_NP_ERAM_DEPTH_ROWS & 0x7ffffU) << 2,
+	writel((offload->eram_sdt_depth & 0x7ffffU) << 2,
 	       eth->pps + SE_SMMU0_WDATA(0));
-	writel((0x1U << 28) | (0x3U << 25) | ((ZX_NP_ERAM_BASE_ROW & 0xffffU) << 4),
+	writel((0x1U << 28) | (0x3U << 25) |
+	       ((offload->eram_base_row & 0xffffU) << 4),
 	       eth->pps + SE_SMMU0_WDATA(1));
 	writel(0xa8000000U, eth->pps + SE_SMMU0_CMD);
 	ret = zx_np_smmu0_wait_ready(eth);
 	if (ret)
 		goto out_unlock;
 
-	/* Register SDT 0x1d: type=4 (SE_STAT), stat_mode=2 (dual 64-bit pkt+byte), depth=4096 */
+	/* Register SDT 0x1d: type=4 (SE_STAT), stat_mode=2 (dual 64-bit pkt+byte) */
+	stat_entries = offload->stat_depth_rows * 2U;
 	ret = readl_poll_timeout_atomic(eth->pps + SE_STAT_STAT, v,
 					(v & 1U) != 0U, 1, 5000);
 	if (ret)
 		goto out_unlock;
-	writel((ZX_NP_STAT_SDT_ENTRIES & 0xfffffU) << 12,
+	writel((stat_entries & 0xfffffU) << 12,
 	       eth->pps + SE_STAT_D0);
 	writel((0x4U << 28) | (0x2U << 25) | (ZX_NP_STAT_BASE_ROW & 0xfffffU),
 	       eth->pps + SE_STAT_D1);
@@ -314,7 +434,16 @@ static int zx_np_se_tables_init(struct zx279132_np_offload *offload)
 
 out_unlock:
 	spin_unlock_bh(&offload->se_lock);
-	return ret;
+	if (ret)
+		return ret;
+
+	/* Reserve 16 Way-7 slots on ZX279133 for the 64-entry MAC pair dictionary */
+	if (eth->is_zx279133) {
+		for (b = 0; b < ZX_NP_133_MAC_RSV_BUCKETS; b++)
+			set_bit(((ZX_NP_133_MAC_RSV_BUCKET_BASE + b) << 3) | 7U,
+				offload->slot_used);
+	}
+	return 0;
 }
 
 /* ---------- Two-Pass PPU VLIW Assembler & Fast-L3 Program ---------- */
@@ -323,6 +452,7 @@ enum zx_ppu_lbl {
 	LBL_NONE = 0,
 	LBL_EXT_CPU_RX, /* Fixed absolute PC = ZX_PPU_PC_CPU_RX (0x002c) */
 	LBL_INPORT_OK,
+	LBL_NO_MINIOLT,
 	LBL_NO_VLAN,
 	LBL_NOT_PPPOE,
 	LBL_L3_IPV4,
@@ -336,6 +466,7 @@ enum zx_ppu_lbl {
 	LBL_HASH_LOOKUP,
 	LBL_HASH_V6,
 	LBL_HASH_FOLD,
+	LBL_PROBE_INIT_DONE,
 	LBL_PROBE_LOOP,
 	LBL_PROBE_V6,
 	LBL_PROBE_CHECK_DMAC,
@@ -354,15 +485,13 @@ enum zx_ppu_lbl {
 	LBL_V4_SKIP_L4_CSUM,
 	LBL_REWRITE_V6,
 	LBL_V6_AFTER_HOPLIM,
-	LBL_V6_SKIP_SPORT,
-	LBL_V6_SKIP_DPORT,
 	LBL_V6_L4_CSUM_WB,
 	LBL_V6_WRITE_L2,
-	LBL_L2_ROW4,
-	LBL_L2_NOT_14,
-	LBL_L2_NOT_18,
-	LBL_L2_NOT_22,
-	LBL_L2_AFTER_ROW5,
+	LBL_EG_NO_MINIOLT,
+	LBL_EG_NO_VLAN,
+	LBL_EG_TX_PPPOE,
+	LBL_EG_STORE_ETYPE,
+	LBL_EG_STORE_PPPOE,
 	LBL_EGRESS_SEL,
 	LBL_EG_LAN,
 	LBL_EG_WIFI,
@@ -720,10 +849,10 @@ static void emit_eram_read(struct zx_ppu_asm *a, u32 flow_spr, u32 subrow)
 	u32 rmask[ZX_PPU_NUM_SPRS] = { 0 };
 	u32 wmask[ZX_PPU_NUM_SPRS] = { 0 };
 
-	/* row_idx = (flow_id << 3) | subrow (11-bit flow_id -> 14-bit row) */
-	emit_imm(a, 3, 0, subrow & 0x7U, 16);
+	/* row_idx = (eram_slot << 2) | subrow (14-bit eram_slot -> 16-bit row) */
+	emit_imm(a, 3, 0, subrow & 0x3U, 16);
 	emit_imm(a, 3, 16, 0, 16);
-	emit_mov(a, 3, 3, flow_spr, 16, 11);
+	emit_mov(a, 3, 2, flow_spr, 0, 14);
 	rmask[3] = ~0U;
 	ppu_emit(a, 0x05400018U, 0x00000523U, rmask, NULL); /* SE_ERAM_ADDR <= SPR3 */
 	wmask[32] = ~0U;
@@ -790,8 +919,34 @@ static int zx_np_asm_resolve(struct zx_ppu_asm *a)
 	return 0;
 }
 
-static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
+static inline u8 zx_np_wifi_band_port(const struct zx279132_eth *eth, u8 band)
 {
+	if (eth->is_zx279133)
+		return band == 0 ? ZX279133_WOE_NP_PORT0 : ZX279133_WOE_NP_PORT1;
+	return band == 0 ? ZX279132_WOE_NP_PORT0 : ZX279132_WOE_NP_PORT1;
+}
+
+static inline u16 zx_np_wifi_band_qid(const struct zx279132_eth *eth, u8 band)
+{
+	if (eth->is_zx279133)
+		return band == 0 ? ZX279133_WOE_EG_QID0 : ZX279133_WOE_EG_QID1;
+	return band == 0 ? ZX279132_WOE_EG_QID0 : ZX279132_WOE_EG_QID1;
+}
+
+static inline int zx_np_wifi_port_to_band(const struct zx279132_eth *eth, u8 port)
+{
+	if (port == zx_np_wifi_band_port(eth, 0))
+		return 0;
+	if (port == zx_np_wifi_band_port(eth, 1))
+		return 1;
+	return -1;
+}
+
+static int zx_np_build_fast_l3_ppu(struct zx279132_eth *eth,
+				     struct zx_ppu_asm *a)
+{
+	u32 bucket_bits = eth->is_zx279133 ? 10U : 9U;
+
 	memset(a, 0, sizeof(*a));
 
 	/*
@@ -799,15 +954,17 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	 *   SPR6: PKT base ptrs (ptr0=[7:0], ptr1=[23:16]), SPR7: L4 offset [9:0]
 	 *   SPR8: [7:0]=in_l2_len, [8]=rx_vlan, [9]=rx_pppoe, [10]=is_ipv6,
 	 *         [21:16]=in_port, [31:24]=sop_in
-	 *   SPR9: [15:0]=rx_pppoe_sid, [27:16]=rx_vid
+	 *   SPR9: [15:0]=rx_pppoe_sid, [27:16]=rx_vid (reused after hit:
+	 *         [7:0]=sop_out, [15:8]=wifi_bss, [31:16]=wifi_txp_flags/tx_pppoe_sid)
 	 *   SPR10: [7:0]=ip_proto, [15:8]=L3_base, [23:16]=L4_base
 	 *   SPR11: [15:0]=l3_tot_len, [31:16]=pppoe_plen
-	 *   SPR12: dmac[0..3], SPR13[31:16]: dmac[4..5]
+	 *   SPR12: dmac[0..3] (after hit: eg_smac[0..3])
+	 *   SPR13[31:16]: dmac[4..5] (after hit: eg_smac[4..5])
 	 *   SPR14: [15:0]=in_pkt_len
 	 *   SPR15: match_ports (sport[31:16] | dport[15:0])
 	 *   SPR16..19: match_sip4 / match_sip6[0..3]
 	 *   SPR20..23: match_dip6[0..3] (or SPR17=match_dip4)
-	 *   SPR24: [7:0]=bucket, [15:8]=sop_out, [26:16]=flow_id (11-bit)
+	 *   SPR24: [13:0]=eram_slot, [28:16]=flow_id (13-bit, way=[18:16])
 	 *   SPR25..28: matched Row +0 (w0..w3)
 	 *   SPR29: [15:0]=eg_pkt_len, [16]=udp_zero_csum
 	 *   SPR32..35: SE_ERAM_READ output
@@ -854,8 +1011,9 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 
 	emit_br_le_imm(a, LBL_EXT_CPU_RX, 8, 24, 8, 15); /* sop_in >= 16 */
 
-	/* Accept PON port 0 or UNI ports 2, 3, 4, 5, 6 (XMAC1 2.5G) */
+	/* Accept PON port 0 or UNI ports 1..6 (SMAC0..3, XMAC0/Chip_201, XMAC1) */
 	emit_br_imm(a, LBL_INPORT_OK, 8, 16, 8, 0, false);
+	emit_br_imm(a, LBL_INPORT_OK, 8, 16, 8, 1, false);
 	emit_br_imm(a, LBL_INPORT_OK, 8, 16, 8, 2, false);
 	emit_br_imm(a, LBL_INPORT_OK, 8, 16, 8, 3, false);
 	emit_br_imm(a, LBL_INPORT_OK, 8, 16, 8, 4, false);
@@ -878,11 +1036,22 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	/* Reject multicast/broadcast DMAC (DMAC[0] bit 0 -> SPR12[24]) */
 	emit_br_imm(a, LBL_EXT_CPU_RX, 12, 24, 1, 1, false);
 
+	/* Check optional 4-byte Chip_201 mini-OLT tag (0x0703 0x0000) */
+	emit_br_imm(a, LBL_NO_MINIOLT, 0, 8, 8, 0x07U, true);
+	emit_br_imm(a, LBL_NO_MINIOLT, 0, 0, 8, 0x03U, true);
+	emit_imm(a, 8, 0, 18, 8);                  /* in_l2_len = 18 */
+	emit_add_imm(a, false, 6, 0, 6, 0, 4, 8);  /* ptr0 = sop_in + 4 */
+	emit_nop(a);
+	emit_load_pkt(a, 0, 0, 0x08U, 12, 2);      /* inner eth_type at sop_in + 16 */
+	emit_nop(a);
+
+	emit_lbl(a, LBL_NO_MINIOLT);
+
 	/* Check optional single 802.1Q tag (0x8100) */
 	emit_br_imm(a, LBL_NO_VLAN, 0, 8, 8, 0x81U, true);
 	emit_br_imm(a, LBL_NO_VLAN, 0, 0, 8, 0x00U, true);
 	emit_imm(a, 8, 8, 1, 1);     /* rx_vlan = 1 */
-	emit_imm(a, 8, 0, 18, 8);    /* in_l2_len = 18 */
+	emit_add_imm(a, false, 8, 0, 8, 0, 4, 8); /* in_l2_len += 4 (18 or 22) */
 	emit_load_pkt(a, 1, 0, 0x08U, 14, 2); /* TCI */
 	emit_load_pkt(a, 0, 0, 0x08U, 16, 2); /* inner eth_type */
 	emit_nop(a);
@@ -1046,36 +1215,62 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	emit_br_imm(a, LBL_HASH_LOOKUP, 0, 8, 8, 0, true);
 	emit_br_imm(a, LBL_EXT_CPU_RX, 0, 0, 8, 0, false);
 
-	/* ----- Stage 4: Folded 5-Tuple Hash & 4-Way ERAM Lookup ----- */
+	/* ----- Stage 4: Asymmetric Rotated 5-Tuple Hash & 8-Way ERAM Lookup ----- */
 	emit_lbl(a, LBL_HASH_LOOKUP);
 	emit_br_imm(a, LBL_HASH_V6, 8, 10, 1, 1, false);
-	emit_add(a, false, 0, 0, 16, 0, 17, 0, 32);
+	/* IPv4: h32 = sip4 + rol32(dip4, 7) + ports + rol32(ports, 11) */
+	emit_zero32(a, 1);
+	emit_mov(a, 1, 7, 17, 0, 25);
+	emit_mov(a, 1, 0, 17, 25, 7);
+	emit_zero32(a, 2);
+	emit_mov(a, 2, 11, 15, 0, 21);
+	emit_mov(a, 2, 0, 15, 21, 11);
+	emit_add(a, false, 0, 0, 16, 0, 1, 0, 32);
 	emit_add(a, false, 0, 0, 0, 0, 15, 0, 32);
+	emit_add(a, false, 0, 0, 0, 0, 2, 0, 32);
 	emit_jmp(a, LBL_HASH_FOLD);
 
 	emit_lbl(a, LBL_HASH_V6);
+	/* IPv6: s32 = sum(sip6), d32 = sum(dip6), h32 = s32 + rol32(d32, 7) + ports + rol32(ports, 11) */
 	emit_add(a, false, 0, 0, 16, 0, 17, 0, 32);
 	emit_add(a, false, 0, 0, 0, 0, 18, 0, 32);
 	emit_add(a, false, 0, 0, 0, 0, 19, 0, 32);
-	emit_add(a, false, 0, 0, 0, 0, 20, 0, 32);
-	emit_add(a, false, 0, 0, 0, 0, 21, 0, 32);
-	emit_add(a, false, 0, 0, 0, 0, 22, 0, 32);
-	emit_add(a, false, 0, 0, 0, 0, 23, 0, 32);
+	emit_add(a, false, 3, 0, 20, 0, 21, 0, 32);
+	emit_add(a, false, 3, 0, 3, 0, 22, 0, 32);
+	emit_add(a, false, 3, 0, 3, 0, 23, 0, 32);
+	emit_zero32(a, 1);
+	emit_mov(a, 1, 7, 3, 0, 25);
+	emit_mov(a, 1, 0, 3, 25, 7);
+	emit_zero32(a, 2);
+	emit_mov(a, 2, 11, 15, 0, 21);
+	emit_mov(a, 2, 0, 15, 21, 11);
+	emit_add(a, false, 0, 0, 0, 0, 1, 0, 32);
 	emit_add(a, false, 0, 0, 0, 0, 15, 0, 32);
+	emit_add(a, false, 0, 0, 0, 0, 2, 0, 32);
 
 	emit_lbl(a, LBL_HASH_FOLD);
+	/* h16 = (u16)((h32 & 0xffff) + (h32 >> 16)) */
 	emit_zero32(a, 1);
 	emit_zero32(a, 2);
 	emit_mov(a, 1, 0, 0, 0, 16);
 	emit_mov(a, 2, 0, 0, 16, 16);
 	emit_add(a, false, 0, 0, 1, 0, 2, 0, 16);
+	/* Add meta16 = ((in_port & 0x3f) << 8) | ip_proto */
+	emit_zero32(a, 1);
+	emit_mov(a, 1, 8, 8, 16, 6);
+	emit_mov(a, 1, 0, 10, 0, 8);
+	emit_add(a, false, 0, 0, 0, 0, 1, 0, 16);
+	/* 3-slice fold into B bits (10 on ZX279133, 9 on ZX279132):
+	 * bucket = ((h16 & mask) + (h16 >> B) + ((h16 >> 6) & mask)) & mask
+	 */
 	emit_zero32(a, 1);
 	emit_zero32(a, 2);
-	emit_mov(a, 1, 0, 0, 0, 8);
-	emit_mov(a, 2, 0, 0, 8, 8);
-	emit_add(a, false, 0, 0, 1, 0, 2, 0, 8);
-	emit_add(a, false, 0, 0, 0, 0, 10, 0, 8);
-	emit_add(a, false, 24, 0, 0, 0, 8, 16, 8); /* SPR24[7:0] = bucket (+ in_port) */
+	emit_zero32(a, 3);
+	emit_mov(a, 1, 0, 0, 0, bucket_bits);
+	emit_mov(a, 2, 0, 0, bucket_bits, 16U - bucket_bits);
+	emit_mov(a, 3, 0, 0, 6U, bucket_bits);
+	emit_add(a, false, 0, 0, 1, 0, 2, 0, bucket_bits);
+	emit_add(a, false, 0, 0, 0, 0, 3, 0, bucket_bits);
 
 	/*
 	 * Precompute expected Row +0 w0 in SPR29 and expected Row +0 w1 in SPR28:
@@ -1095,9 +1290,16 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	emit_mov(a, 28, 16, 9, 16, 12); /* rx_vid */
 	emit_mov(a, 28, 0, 9, 0, 16);   /* rx_pppoe_sid */
 
-	/* flow_id in SPR24[26:16] starts at bucket << 3 (way = 0..7) */
-	emit_imm(a, 24, 16, 0, 16);
-	emit_mov(a, 24, 19, 24, 0, 8);
+	/* flow_id in SPR24[28:16] = bucket << 3; eram_slot in SPR24[13:0] */
+	emit_zero32(a, 24);
+	emit_mov(a, 24, 19, 0, 0, bucket_bits);
+	emit_mov(a, 24, 3, 0, 0, bucket_bits);
+	if (eth->is_zx279133) {
+		/* Skip QMG SERAM blocks 1..2 (0x1000..0x2fff) for buckets >= 128 */
+		emit_br_imm(a, LBL_PROBE_INIT_DONE, 0, 7, 3, 0U, false);
+		emit_add_imm(a, false, 24, 0, 24, 0, ZX_NP_133_HOLE_SKIP_SLOTS, 16);
+		emit_lbl(a, LBL_PROBE_INIT_DONE);
+	}
 
 	emit_lbl(a, LBL_PROBE_LOOP);
 	emit_eram_read(a, 24, 0); /* Row +0 */
@@ -1117,6 +1319,7 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	emit_cmp32_ne(a, LBL_PROBE_NEXT, 32, 16);
 	emit_cmp32_ne(a, LBL_PROBE_NEXT, 33, 17);
 	emit_cmp32_ne(a, LBL_PROBE_NEXT, 34, 15);
+	emit_eram_read(a, 24, 3); /* Row +3: SPR34[5:0] = mac_pair_id */
 	emit_jmp(a, LBL_PROBE_CHECK_DMAC);
 
 	emit_lbl(a, LBL_PROBE_V6);
@@ -1130,14 +1333,40 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	emit_cmp32_ne(a, LBL_PROBE_NEXT, 33, 21);
 	emit_cmp32_ne(a, LBL_PROBE_NEXT, 34, 22);
 	emit_cmp32_ne(a, LBL_PROBE_NEXT, 35, 23);
-	emit_eram_read(a, 24, 3); /* v6 Row +3: match_ports */
-	emit_cmp32_ne(a, LBL_PROBE_NEXT, 32, 15);
+	emit_eram_read(a, 24, 3); /* v6 Row +3: SPR34[5:0]=mac_pair_id, SPR35=orig_ports */
+	emit_cmp32_ne(a, LBL_PROBE_NEXT, 35, 15);
 
 	emit_lbl(a, LBL_PROBE_CHECK_DMAC);
-	emit_br_imm(a, LBL_PROBE_MATCH_DONE, 27, 2, 1, 0, false);
-	emit_eram_read(a, 24, 6); /* Row +6: match_dmac */
-	emit_cmp32_ne(a, LBL_PROBE_NEXT, 32, 12);
-	emit_cmp16_ne(a, LBL_PROBE_NEXT, 33, 16, 13, 16);
+	{
+		u32 rmask[ZX_PPU_NUM_SPRS] = { 0 };
+		u32 wmask[ZX_PPU_NUM_SPRS] = { 0 };
+
+		emit_zero32(a, 3);
+		if (eth->is_zx279133) {
+			/* 16 Way-7 slots in buckets 896..911: 0x901c | ((id&0x3c)<<3) | (id&3) */
+			emit_imm(a, 3, 0, 0x901cU, 16);
+			emit_mov(a, 3, 0, 34, 0, 2);
+			emit_mov(a, 3, 5, 34, 2, 4);
+		} else {
+			/* Contiguous 64 rows at ERAM 0x9000 (SDT offset 0x4000) */
+			emit_imm(a, 3, 0, 0x4000U, 16);
+			emit_mov(a, 3, 0, 34, 0, 6);
+		}
+		rmask[3] = ~0U;
+		ppu_emit(a, 0x05400018U, 0x00000523U, rmask, NULL);
+		wmask[32] = ~0U;
+		wmask[33] = ~0U;
+		wmask[34] = ~0U;
+		wmask[35] = ~0U;
+		ppu_emit(a, 0x00180002U, 0x00000002U, NULL, wmask);
+	}
+	/* Compare match_dmac: SPR32[15:0]=dmac[0..1], SPR33[31:16]=dmac[2..3], SPR33[15:0]=dmac[4..5] */
+	emit_cmp16_ne(a, LBL_PROBE_NEXT, 32, 0, 12, 16);
+	emit_cmp16_ne(a, LBL_PROBE_NEXT, 33, 16, 12, 0);
+	emit_cmp16_ne(a, LBL_PROBE_NEXT, 33, 0, 13, 16);
+	/* Guaranteed hit: save eg_smac from SPR34/SPR35 into SPR12/SPR13[31:16] */
+	emit_mov(a, 12, 0, 34, 0, 32);
+	emit_mov(a, 13, 16, 35, 16, 16);
 
 	emit_lbl(a, LBL_PROBE_MATCH_DONE);
 	emit_jmp(a, LBL_HIT);
@@ -1157,7 +1386,8 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	emit_mov(a, 28, 0, 9, 0, 16);
 
 	emit_br_imm(a, LBL_EXT_CPU_RX, 24, 16, 3, 7, false); /* way == 7 exhausted */
-	emit_add_imm(a, false, 24, 16, 24, 16, 1, 16);
+	emit_add_imm(a, false, 24, 16, 24, 16, 1, 16);       /* flow_id++ */
+	emit_add_imm(a, false, 24, 0, 24, 0, 1, 16);         /* eram_slot++ */
 	emit_jmp(a, LBL_PROBE_LOOP);
 
 	/* ----- Stage 5: Hit! MTU Check, SE_STAT, L3/L4 NAT, L2 & WB ----- */
@@ -1177,7 +1407,7 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 
 		emit_zero32(a, 3);
 		emit_imm(a, 3, 23, 0x34U, 6);
-		emit_mov(a, 3, 1, 24, 16, 11); /* stat_index = flow_id << 1 */
+		emit_mov(a, 3, 1, 24, 16, 13); /* stat_index = 13-bit flow_id << 1 */
 		emit_zero32(a, 4);
 		emit_imm(a, 4, 0, 1U, 16);     /* +1 packet */
 		emit_zero32(a, 5);
@@ -1306,32 +1536,9 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	emit_nop(a);
 	emit_store_pkt(a, 31, 0, 1, 7, 1);
 	emit_lbl(a, LBL_V6_AFTER_HOPLIM);
+	emit_jmp(a, LBL_V6_WRITE_L2);
 
-	/* SPORT / DPORT mangle */
-	emit_br_imm(a, LBL_V6_WRITE_L2, 27, 3, 2, 0, false);
-	emit_eram_read(a, 24, 3); /* SPR33 = new_ports */
-	emit_br_imm(a, LBL_V6_SKIP_SPORT, 27, 4, 1, 0, false);
-	emit_mov(a, 30, 0, 15, 16, 16);
-	emit_mov(a, 30, 16, 33, 16, 16);
-	emit_nop(a);
-	emit_store_pkt(a, 30, 2, 0, 0, 2);
-	emit_csum16_l4(a, 30);
-
-	emit_lbl(a, LBL_V6_SKIP_SPORT);
-	emit_br_imm(a, LBL_V6_SKIP_DPORT, 27, 3, 1, 0, false);
-	emit_mov(a, 31, 0, 15, 0, 16);
-	emit_mov(a, 31, 16, 33, 0, 16);
-	emit_nop(a);
-	emit_store_pkt(a, 31, 2, 0, 2, 2);
-	emit_csum16_l4(a, 31);
-	emit_lbl(a, LBL_V6_SKIP_DPORT);
-
-	/* UDP v6 checksum 0 -> 0xffff */
-	emit_br_imm(a, LBL_V6_L4_CSUM_WB, 10, 0, 8, IPPROTO_TCP, false);
-	emit_br_imm(a, LBL_V6_L4_CSUM_WB, 5, 24, 8, 0, true);
-	emit_br_imm(a, LBL_V6_L4_CSUM_WB, 5, 16, 8, 0, true);
-	emit_imm(a, 5, 16, 0xffffU, 16);
-
+	/* IPv4 TCP/UDP L4 checksum writeback entry point */
 	emit_lbl(a, LBL_V6_L4_CSUM_WB);
 	{
 		u32 rcsum[ZX_PPU_NUM_SPRS] = { 0 };
@@ -1342,51 +1549,69 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 		ppu_emit(a, 0x0400002cU, 0x00000001U, rcsum, NULL); /* STORE_PKT SPR5[31:16] -> [SPR6[7:0] + SPR7[9:0]] */
 	}
 
-	/* ----- In-Place Egress L2 Header Write ----- */
+	/* ----- Dynamic In-Place Egress L2 Header Synthesis (Row +3 + eg_smac) ----- */
 	emit_lbl(a, LBL_V6_WRITE_L2);
-	/* sop_out = L3_base - eg_l2_len -> SPR24[15:8] */
-	emit_add(a, true, 24, 8, 10, 8, 27, 8, 8);
+	/* sop_out = L3_base - eg_l2_len -> SPR9[7:0] */
+	emit_zero32(a, 9);
+	emit_add(a, true, 9, 0, 10, 8, 27, 8, 8);
 	/* eg_pkt_len = eg_l2_len + l3_tot_len -> SPR29[15:0] (clear stale bit 16) */
 	emit_zero32(a, 0);
 	emit_zero32(a, 29);
 	emit_mov(a, 0, 0, 27, 8, 8);
 	emit_add(a, false, 29, 0, 0, 0, 11, 0, 16);
 
-	emit_mov(a, 6, 0, 24, 8, 8); /* ptr0 = sop_out */
-	emit_eram_read(a, 24, 4);    /* Row +4: eg_l2[0..15] */
+	emit_eram_read(a, 24, 3); /* SPR32=eg_dmac[0..3], SPR33=dmac[4..5]|tx_tci, SPR34=flags_or_sid|bss|mac_id */
+	/* Preserve Wi-Fi/PPPoE metadata: SPR9[15:8]=wifi_bss, SPR9[31:16]=wifi_txp_flags/tx_pppoe_sid */
+	emit_mov(a, 9, 8, 34, 8, 24);
+	emit_mov(a, 6, 0, 9, 0, 8); /* ptr0 = sop_out */
 
-	emit_lbl(a, LBL_L2_ROW4);
+	/* Write 12-byte Ethernet MAC header (eg_dmac + eg_smac) */
+	emit_mov(a, 30, 16, 33, 16, 16); /* eg_dmac[4..5] */
+	emit_mov(a, 30, 0, 12, 16, 16);  /* eg_smac[0..1] */
+	emit_mov(a, 31, 16, 12, 0, 16);  /* eg_smac[2..3] */
+	emit_mov(a, 31, 0, 13, 16, 16);  /* eg_smac[4..5] */
 	emit_store_pkt(a, 32, 0, 0, 0, 4);
-	emit_store_pkt(a, 33, 0, 0, 4, 4);
-	emit_store_pkt(a, 34, 0, 0, 8, 4);
-	emit_br_imm(a, LBL_L2_NOT_14, 27, 8, 8, 14U, true);
-	emit_store_pkt(a, 35, 2, 0, 12, 2);
-	emit_jmp(a, LBL_L2_AFTER_ROW5);
+	emit_store_pkt(a, 30, 0, 0, 4, 4);
+	emit_store_pkt(a, 31, 0, 0, 8, 4);
+	emit_add_imm(a, false, 6, 0, 6, 0, 12U, 8);
 
-	emit_lbl(a, LBL_L2_NOT_14);
-	emit_store_pkt(a, 35, 0, 0, 12, 4);
-	emit_eram_read(a, 24, 5); /* Row +5: eg_l2[16..27] */
-	emit_br_imm(a, LBL_L2_NOT_18, 27, 8, 8, 18U, true);
-	emit_store_pkt(a, 32, 2, 0, 16, 2);
-	emit_jmp(a, LBL_L2_AFTER_ROW5);
+	/* Optional 4-byte Chip_201 mini-OLT tag (0x0703 0x0000) */
+	emit_br_imm(a, LBL_EG_NO_MINIOLT, 27, 0, 1, 0, false);
+	emit_imm(a, 30, 16, 0x0703U, 16);
+	emit_imm(a, 30, 0, 0x0000U, 16);
+	emit_store_pkt(a, 30, 0, 0, 0, 4);
+	emit_add_imm(a, false, 6, 0, 6, 0, 4U, 8);
+	emit_lbl(a, LBL_EG_NO_MINIOLT);
 
-	emit_lbl(a, LBL_L2_NOT_18);
-	emit_store_pkt(a, 32, 0, 0, 16, 4);
-	emit_br_imm(a, LBL_L2_NOT_22, 27, 8, 8, 22U, true);
-	emit_store_pkt(a, 33, 2, 0, 20, 2);
-	emit_jmp(a, LBL_L2_AFTER_ROW5);
+	/* Optional 4-byte 802.1Q VLAN tag (0x8100 | tx_tci) */
+	emit_br_imm(a, LBL_EG_NO_VLAN, 27, 2, 1, 0, false);
+	emit_imm(a, 30, 16, 0x8100U, 16);
+	emit_mov(a, 30, 0, 33, 0, 16);
+	emit_store_pkt(a, 30, 0, 0, 0, 4);
+	emit_add_imm(a, false, 6, 0, 6, 0, 4U, 8);
+	emit_lbl(a, LBL_EG_NO_VLAN);
 
-	emit_lbl(a, LBL_L2_NOT_22);
-	emit_store_pkt(a, 33, 0, 0, 20, 4);
-	emit_store_pkt(a, 34, 2, 0, 24, 2);
+	/* Optional PPPoE Session header (10B) or plain EtherType (2B) */
+	emit_br_imm(a, LBL_EG_TX_PPPOE, 27, 7, 1, 1, false);
+	emit_imm(a, 30, 16, 0x0800U, 16);
+	emit_br_imm(a, LBL_EG_STORE_ETYPE, 8, 10, 1, 0, false);
+	emit_imm(a, 30, 16, 0x86ddU, 16);
+	emit_lbl(a, LBL_EG_STORE_ETYPE);
+	emit_store_pkt(a, 30, 2, 0, 0, 2);
+	emit_jmp(a, LBL_EGRESS_SEL);
 
-	emit_lbl(a, LBL_L2_AFTER_ROW5);
-	/* If tx_pppoe == 1, fill PPPoE payload length at L3_base - 4 */
-	emit_br_imm(a, LBL_EGRESS_SEL, 27, 7, 1, 0, false);
-	emit_add_imm(a, true, 6, 0, 10, 8, 4U, 8);
-	emit_add_imm(a, false, 30, 0, 11, 0, 2U, 16);
-	emit_nop(a);
-	emit_store_pkt(a, 30, 0, 0, 0, 2);
+	emit_lbl(a, LBL_EG_TX_PPPOE);
+	emit_imm(a, 30, 16, 0x8864U, 16);
+	emit_imm(a, 30, 0, 0x1100U, 16);
+	emit_store_pkt(a, 30, 0, 0, 0, 4);
+	emit_mov(a, 31, 16, 9, 16, 16);           /* tx_pppoe_sid */
+	emit_add_imm(a, false, 31, 0, 11, 0, 2U, 16); /* pppoe_plen = l3_tot_len + 2 */
+	emit_store_pkt(a, 31, 0, 0, 4, 4);
+	emit_imm(a, 30, 16, 0x0021U, 16);
+	emit_br_imm(a, LBL_EG_STORE_PPPOE, 8, 10, 1, 0, false);
+	emit_imm(a, 30, 16, 0x0057U, 16);
+	emit_lbl(a, LBL_EG_STORE_PPPOE);
+	emit_store_pkt(a, 30, 2, 0, 8, 2);
 
 	/*
 	 * ----- Egress WB Commit (PON vs LAN) & END_FWD -----
@@ -1408,11 +1633,13 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 
 	/* Set outport + sop_out in SPR3 (WB[0x029b]) and qid in SPR2 (WB[0x011b]) */
 	emit_mov(a, 3, 2, 28, 0, 6);    /* outport */
-	emit_mov(a, 3, 8, 24, 8, 8);    /* sop_out */
+	emit_mov(a, 3, 8, 9, 0, 8);     /* sop_out from SPR9[7:0] */
 	emit_mov(a, 2, 7, 28, 7, 9);    /* eg_qid */
 
-	emit_br_imm(a, LBL_EG_WIFI, 28, 0, 6, ZX279132_WOE_NP_PORT0, false);
-	emit_br_imm(a, LBL_EG_WIFI, 28, 0, 6, ZX279132_WOE_NP_PORT1, false);
+	emit_br_imm(a, LBL_EG_WIFI, 28, 0, 6,
+		    zx_np_wifi_band_port(eth, 0), false);
+	emit_br_imm(a, LBL_EG_WIFI, 28, 0, 6,
+		    zx_np_wifi_band_port(eth, 1), false);
 	emit_br_imm(a, LBL_EG_WIFI_IDM, 28, 5, 1, 1, false);
 	emit_br_imm(a, LBL_EG_LAN, 28, 0, 6, 0U, true);
 
@@ -1434,8 +1661,9 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 
 	/* WB[0x041b] <= SPR5 (KEY[0x40][31:18] pkt_len = SPR29[13:0]) */
 	emit_mov(a, 5, 18, 29, 0, 14);
-	/* WB[0x051f] <= SPR0..1 (KEY[0x50][24] = 0, KEY[0x58][15:0] = pon_gem_id) */
+	/* WB[0x051f] <= SPR0..1 (KEY[0x50][24]=0, [0]=0, KEY[0x58][15:0]=gem_id) */
 	emit_imm(a, 0, 24, 0U, 1);
+	emit_imm(a, 0, 0, 0U, 1);
 	emit_mov(a, 1, 0, 28, 16, 16);
 
 	emit_store_wb(a, 5, 0x041bU);
@@ -1451,6 +1679,7 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	emit_mov(a, 30, 0, 19, 16, 12);  /* KEY[0x48][11:0]  <= KEY[0x68][27:16] */
 	emit_mov(a, 30, 14, 4, 24, 2);   /* KEY[0x48][15:14] <= KEY[0x60][25:24] */
 	emit_imm(a, 31, 24, 0U, 1);      /* KEY[0x50][24] = 0 */
+	emit_imm(a, 31, 0, 0U, 1);       /* KEY[0x50][0] = np1_que_flag (0) */
 	emit_mov(a, 31, 19, 19, 29, 3);  /* KEY[0x50][21:19] <= KEY[0x68][31:29] */
 	emit_store_wb(a, 3, 0x029bU);
 	emit_store_wb(a, 2, 0x011bU);
@@ -1459,47 +1688,68 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 	emit_end_fwd(a);
 
 	/*
-	 * Wi-Fi WOE0/WOE1 Egress (ports 49/50):
-	 * Matches vendor mcode_mtk.bin PC 0x0ab7..0x0ad6.
-	 * Save SPR29[15:0] -> SPR12 and SPR3 (WB 0x029b) -> SPR13 before calling
-	 * emit_eram_read(a, 24, 6), because emit_eram_read clobbers SPR3.
+	 * Wi-Fi WOE0/WOE1 Egress:
+	 * ZX279133 (WOE v2, ports 49/50) uses 16-byte NP->WOE descriptor (mcode 0x1170..0x118c).
+	 * ZX279132 (WOE v1, ports 49/50) uses full 92-byte NP->WOE descriptor (0x0ab7..0x0ad6).
 	 */
 	emit_lbl(a, LBL_EG_WIFI);
+	/* Reconstruct wifi_txp_dw9 from SPR28[25:16] (wcid) & SPR9[15:8] (bss) BEFORE clobbering SPR28 */
 	emit_zero32(a, 12);
-	emit_mov(a, 12, 0, 29, 0, 16);  /* SPR12 = eg_pkt_len (no Ethernet FCS) */
+	emit_mov(a, 12, 0, 29, 0, 16);  /* SPR12[15:0] = eg_pkt_len */
 	emit_mov(a, 13, 0, 3, 0, 32);   /* SPR13 = saved WB[0x029b] */
-	emit_eram_read(a, 24, 6);       /* SPR34 = row6[2] (txd1), SPR35 = row6[3] (txp_dw9) */
-	emit_nop(a);
+	emit_zero32(a, 29);
+	emit_imm(a, 29, 24, 0x01U, 8);
+	emit_mov(a, 29, 8, 28, 16, 10); /* txp_wcid */
+	emit_mov(a, 29, 0, 9, 8, 8);    /* wifi_bss */
 
-	/* WB[0x061b] <= SPR25: min(eg_pkt_len, 0x48) for cut-through parse len */
-	emit_zero32(a, 25);
-	emit_mov(a, 25, 0, 12, 0, 16);
-	emit_br_le_imm(a, LBL_EG_WIFI_LEN_OK, 12, 0, 16, 0x0048U);
-	emit_imm(a, 25, 0, 0x0048U, 16);
-	emit_lbl(a, LBL_EG_WIFI_LEN_OK);
+	if (eth->is_zx279133) {
+		emit_zero32(a, 26);
+		emit_add_imm(a, false, 26, 0, 12, 0, 0x20U, 16); /* eg_pkt_len + 0x20 */
 
-	/* WB[0x069f] <= {SPR26, SPR27}: TXD DW0 (pkt_len+32) and DW1 */
-	emit_zero32(a, 26);
-	emit_add_imm(a, false, 26, 0, 12, 0, 0x20U, 16);
-	emit_mov(a, 27, 0, 34, 0, 32);
+		emit_mov(a, 5, 18, 12, 0, 14);  /* KEY[0x40][31:18] <= eg_pkt_len */
+		emit_imm(a, 0, 24, 0U, 1);      /* KEY[0x50][24] = 0 */
+		emit_imm(a, 0, 0, 0U, 1);       /* KEY[0x50][0] = np1_que_flag (0 for WOE) */
 
-	/* WB[0x079f] <= {SPR28, SPR29}: txp.len[0] | txp.flags and txp DW9 */
-	emit_zero32(a, 28);
-	emit_mov(a, 28, 0, 33, 0, 16);
-	emit_mov(a, 28, 16, 12, 0, 16);
-	emit_mov(a, 29, 0, 35, 0, 32);
+		emit_store_wb(a, 12, 0x0619U);  /* KEY[0x60..0x61] = eg_pkt_len */
+		emit_store_wb(a, 26, 0x0659U);  /* KEY[0x64..0x65] = eg_pkt_len + 0x20 */
+		emit_store_wb(a, 12, 0x0699U);  /* KEY[0x68..0x69] = eg_pkt_len */
+		emit_store_wb(a, 29, 0x06dbU);  /* KEY[0x6c..0x6f] = wifi_txp_dw9 */
+		emit_store_wb(a, 2, 0x011bU);
+		emit_store_wb(a, 13, 0x029bU);
+		emit_store_wb(a, 5, 0x041bU);
+		emit_store_wb(a, 0, 0x051bU);
+		emit_end_fwd(a);
+	} else {
+		/* WB[0x061b] <= SPR25: min(eg_pkt_len, 0x48) for cut-through parse len */
+		emit_zero32(a, 25);
+		emit_mov(a, 25, 0, 12, 0, 16);
+		emit_br_le_imm(a, LBL_EG_WIFI_LEN_OK, 12, 0, 16, 0x0048U);
+		emit_imm(a, 25, 0, 0x0048U, 16);
+		emit_lbl(a, LBL_EG_WIFI_LEN_OK);
 
-	emit_mov(a, 5, 18, 12, 0, 14);  /* KEY[0x40][31:18] <= eg_pkt_len (no +4 FCS) */
-	emit_imm(a, 0, 24, 0U, 1);      /* KEY[0x50][24] = 0 */
+		/* WB[0x069f] <= {SPR26, SPR27}: TXD DW0 (pkt_len+32) and DW1 (0x80000000) */
+		emit_zero32(a, 26);
+		emit_add_imm(a, false, 26, 0, 12, 0, 0x20U, 16);
+		emit_imm(a, 27, 16, 0x8000U, 16);
+		emit_imm(a, 27, 0, 0x0000U, 16);
 
-	emit_store_wb(a, 25, 0x061bU);
-	emit_store_wb(a, 27, 0x069fU);
-	emit_store_wb(a, 29, 0x079fU);
-	emit_store_wb(a, 2, 0x011bU);
-	emit_store_wb(a, 13, 0x029bU);
-	emit_store_wb(a, 5, 0x041bU);
-	emit_store_wb(a, 0, 0x051bU);
-	emit_end_fwd(a);
+		/* WB[0x079f] <= {SPR28, SPR29}: txp.len[0] | txp.flags and txp DW9 */
+		emit_zero32(a, 28);
+		emit_mov(a, 28, 0, 9, 16, 16);
+		emit_mov(a, 28, 16, 12, 0, 16);
+
+		emit_mov(a, 5, 18, 12, 0, 14);  /* KEY[0x40][31:18] <= eg_pkt_len (no +4 FCS) */
+		emit_imm(a, 0, 24, 0U, 1);      /* KEY[0x50][24] = 0 */
+
+		emit_store_wb(a, 25, 0x061bU);
+		emit_store_wb(a, 27, 0x069fU);
+		emit_store_wb(a, 29, 0x079fU);
+		emit_store_wb(a, 2, 0x011bU);
+		emit_store_wb(a, 13, 0x029bU);
+		emit_store_wb(a, 5, 0x041bU);
+		emit_store_wb(a, 0, 0x051bU);
+		emit_end_fwd(a);
+	}
 
 	/*
 	 * Wi-Fi IDM Zero-Copy CPU Trap Egress (ports 32..47 -> CPU port 15, qid 0x193):
@@ -1543,34 +1793,99 @@ static int zx_np_build_fast_l3_ppu(struct zx_ppu_asm *a)
 
 /* ---------- Flow Table & ERAM Entry Management ---------- */
 
-static u8 zx_np_compute_bucket_v4(__be32 sip, __be32 dip, __be16 sport,
-				  __be16 dport, u8 ip_proto, u8 in_port)
+static u16 zx_np_fold_bucket(u32 h32, u8 ip_proto, u8 in_port, u32 bucket_bits)
 {
-	u32 ports = ((u32)ntohs(sport) << 16) | ntohs(dport);
-	u32 h32 = ntohl(sip) + ntohl(dip) + ports;
+	u16 mask = (u16)((1U << bucket_bits) - 1U);
 	u16 h16 = (u16)((h32 & 0xffffU) + (h32 >> 16));
-	u8 h8 = (u8)((h16 & 0xffU) + (h16 >> 8));
+	u16 meta16 = (u16)(((u16)(in_port & 0x3fU) << 8) | ip_proto);
 
-	return (u8)(h8 + ip_proto + in_port);
+	h16 = (u16)(h16 + meta16);
+	return (u16)(((h16 & mask) + (h16 >> bucket_bits) +
+		      ((h16 >> 6) & mask)) & mask);
 }
 
-static u8 zx_np_compute_bucket_v6(const struct in6_addr *sip,
-				  const struct in6_addr *dip,
-				  __be16 sport, __be16 dport, u8 ip_proto,
-				  u8 in_port)
+static u16 zx_np_compute_bucket_v4(__be32 sip, __be32 dip, __be16 sport,
+				   __be16 dport, u8 ip_proto, u8 in_port,
+				   u32 bucket_bits)
 {
 	u32 ports = ((u32)ntohs(sport) << 16) | ntohs(dport);
-	u32 h32 = ports;
-	u16 h16;
-	u8 h8;
+	u32 d = ntohl(dip);
+	u32 h32 = ntohl(sip) + rol32(d, 7) + ports + rol32(ports, 11);
+
+	return zx_np_fold_bucket(h32, ip_proto, in_port, bucket_bits);
+}
+
+static u16 zx_np_compute_bucket_v6(const struct in6_addr *sip,
+				   const struct in6_addr *dip,
+				   __be16 sport, __be16 dport, u8 ip_proto,
+				   u8 in_port, u32 bucket_bits)
+{
+	u32 ports = ((u32)ntohs(sport) << 16) | ntohs(dport);
+	u32 s32 = 0, d32 = 0, h32;
 	int i;
 
-	for (i = 0; i < 4; i++)
-		h32 += ntohl(sip->s6_addr32[i]) + ntohl(dip->s6_addr32[i]);
+	for (i = 0; i < 4; i++) {
+		s32 += ntohl(sip->s6_addr32[i]);
+		d32 += ntohl(dip->s6_addr32[i]);
+	}
+	h32 = s32 + rol32(d32, 7) + ports + rol32(ports, 11);
+	return zx_np_fold_bucket(h32, ip_proto, in_port, bucket_bits);
+}
 
-	h16 = (u16)((h32 & 0xffffU) + (h32 >> 16));
-	h8 = (u8)((h16 & 0xffU) + (h16 >> 8));
-	return (u8)(h8 + ip_proto + in_port);
+static int zx_np_acquire_mac_pair_locked(struct zx279132_np_offload *offload,
+					 const u8 match_dmac[ETH_ALEN],
+					 const u8 eg_smac[ETH_ALEN],
+					 u8 *mac_id_out)
+{
+	int free_id = -1;
+	int i, ret;
+	u32 w0, w1, w2, w3;
+
+	for (i = 0; i < ZX_NP_MAC_PAIRS_MAX; i++) {
+		if (offload->mac_pairs[i].refcnt > 0) {
+			if (ether_addr_equal(offload->mac_pairs[i].match_dmac,
+					     match_dmac) &&
+			    ether_addr_equal(offload->mac_pairs[i].eg_smac,
+					     eg_smac)) {
+				offload->mac_pairs[i].refcnt++;
+				*mac_id_out = (u8)i;
+				return 0;
+			}
+		} else if (free_id < 0) {
+			free_id = i;
+		}
+	}
+
+	if (free_id < 0)
+		return -ENOSPC;
+
+	/* w0[31] stays 0 so reserved Way-7 slots on ZX279133 always read !valid */
+	w0 = (u32)get_unaligned_be16(match_dmac + 0);
+	w1 = get_unaligned_be32(match_dmac + 2);
+	w2 = get_unaligned_be32(eg_smac + 0);
+	w3 = ((u32)get_unaligned_be16(eg_smac + 4)) << 16;
+
+	ret = zx_np_eram_write_row(offload,
+				   zx_np_mac_pair_eram_row(offload, (u8)free_id),
+				   w0, w1, w2, w3);
+	if (ret)
+		return ret;
+
+	offload->mac_pairs[free_id].refcnt = 1U;
+	ether_addr_copy(offload->mac_pairs[free_id].match_dmac, match_dmac);
+	ether_addr_copy(offload->mac_pairs[free_id].eg_smac, eg_smac);
+	*mac_id_out = (u8)free_id;
+	return 0;
+}
+
+static void zx_np_release_mac_pair_locked(struct zx279132_np_offload *offload,
+					  u8 mac_id)
+{
+	if (mac_id >= ZX_NP_MAC_PAIRS_MAX)
+		return;
+	if (!offload->mac_pairs[mac_id].refcnt)
+		return;
+	offload->mac_pairs[mac_id].refcnt--;
 }
 
 static struct zx_np_flow_entry *
@@ -1633,7 +1948,7 @@ static void zx_np_account_port_stats(struct zx279132_eth *eth,
 static void zx_np_flow_remove_locked(struct zx279132_np_offload *offload,
 				     struct zx_np_flow_entry *entry)
 {
-	u32 row_base = ZX_NP_ERAM_BASE_ROW + (u32)entry->flow_id * ZX_NP_FLOW_ROWS;
+	u32 row_base = zx_np_slot_eram_row(offload, entry->flow_id);
 	u64 final_pkts = entry->total_packets;
 	u64 final_bytes = entry->total_bytes;
 	u64 pkts_now = 0, bytes_now = 0;
@@ -1674,6 +1989,8 @@ static void zx_np_flow_remove_locked(struct zx279132_np_offload *offload,
 	zx_np_eram_write_row(offload, ZX_NP_STAT_BASE_ROW + entry->flow_id,
 			     0, 0, 0, 0);
 
+	zx_np_release_mac_pair_locked(offload, entry->mac_pair_id);
+	offload->slots[entry->flow_id] = NULL;
 	clear_bit(entry->flow_id, offload->slot_used);
 	hash_del(&entry->hnode);
 	list_del(&entry->list);
@@ -1686,6 +2003,144 @@ static void zx_np_flow_remove_locked(struct zx279132_np_offload *offload,
 	kfree(entry);
 }
 
+static bool zx_np_bucket_has_free_way(const struct zx279132_np_offload *offload,
+				      u16 bucket)
+{
+	int way;
+
+	for (way = 0; way < ZX_NP_FLOW_WAYS; way++) {
+		if (!test_bit((u16)((bucket << 3) | way), offload->slot_used))
+			return true;
+	}
+	return false;
+}
+
+static bool zx_np_challenger_qualified(const struct flow_offload_tuple *tuple,
+				       u8 ip_proto)
+{
+#if IS_ENABLED(CONFIG_NF_CONNTRACK)
+	const struct flow_offload_tuple_rhash *th;
+	const struct flow_offload *nf_flow;
+	const struct nf_conn *ct;
+	const struct nf_conn_acct *acct;
+	s64 p0, p1, b0, b1;
+	u64 pkts, bytes;
+	u8 dir;
+
+	if (!tuple)
+		return true;
+	dir = tuple->dir;
+	if (dir >= FLOW_OFFLOAD_DIR_MAX)
+		return true;
+
+	th = container_of(tuple, struct flow_offload_tuple_rhash, tuple);
+	nf_flow = container_of(th, struct flow_offload, tuplehash[dir]);
+	ct = READ_ONCE(nf_flow->ct);
+	if (!ct)
+		return true;
+
+	acct = nf_conn_acct_find(ct);
+	if (!acct)
+		return true;
+
+	p0 = atomic64_read(&acct->counter[IP_CT_DIR_ORIGINAL].packets);
+	p1 = atomic64_read(&acct->counter[IP_CT_DIR_REPLY].packets);
+	b0 = atomic64_read(&acct->counter[IP_CT_DIR_ORIGINAL].bytes);
+	b1 = atomic64_read(&acct->counter[IP_CT_DIR_REPLY].bytes);
+	pkts = (u64)max_t(s64, 0, p0) + (u64)max_t(s64, 0, p1);
+	bytes = (u64)max_t(s64, 0, b0) + (u64)max_t(s64, 0, b1);
+
+	if (ip_proto == IPPROTO_TCP)
+		return pkts >= ZX_NP_EVICT_CHAL_TCP_PKTS;
+
+	if (ip_proto == IPPROTO_UDP)
+		return pkts >= ZX_NP_EVICT_CHAL_UDP_PKTS &&
+		       bytes >= ZX_NP_EVICT_CHAL_UDP_BYTES;
+#endif
+	return true;
+}
+
+static int zx_np_evict_victim_locked(struct zx279132_np_offload *offload,
+				     u16 bucket)
+{
+	unsigned long now = jiffies;
+	int way;
+	int idle_way = -1;
+	unsigned long idle_best = 0;
+	int mice_way = -1;
+	u64 mice_best_bps = U64_MAX;
+	u64 mice_best_pkts = U64_MAX;
+
+	for (way = 0; way < ZX_NP_FLOW_WAYS; way++) {
+		u16 cand = (u16)((bucket << 3) | way);
+		struct zx_np_flow_entry *e = offload->slots[cand];
+		u64 pkts_now = 0, bytes_now = 0;
+		unsigned long age, idle;
+		u64 age_ms, bps;
+
+		if (!e)
+			continue;
+
+		age = now - e->added_jiffies;
+		if (age < ZX_NP_EVICT_MIN_AGE)
+			continue;
+
+		if (!zx_np_read_flow_stats(offload, e->flow_id,
+					   &pkts_now, &bytes_now)) {
+			if (pkts_now != e->probe_packets ||
+			    bytes_now != e->probe_bytes) {
+				e->probe_packets = pkts_now;
+				e->probe_bytes = bytes_now;
+				e->active_jiffies = now;
+			}
+		}
+
+		idle = now - e->active_jiffies;
+		if (idle >= ZX_NP_EVICT_IDLE_AGE) {
+			if (idle_way < 0 || idle > idle_best) {
+				idle_way = way;
+				idle_best = idle;
+			}
+			continue;
+		}
+
+		if (age >= ZX_NP_EVICT_MICE_AGE) {
+			age_ms = jiffies_to_msecs(age);
+			if (!age_ms)
+				age_ms = 1;
+			bps = div64_u64(e->probe_bytes * 1000ULL, age_ms);
+			if (e->probe_packets <= ZX_NP_EVICT_MICE_MAX_PKTS ||
+			    bps < ZX_NP_EVICT_MICE_MAX_BPS) {
+				if (mice_way < 0 || bps < mice_best_bps ||
+				    (bps == mice_best_bps &&
+				     e->probe_packets < mice_best_pkts)) {
+					mice_way = way;
+					mice_best_bps = bps;
+					mice_best_pkts = e->probe_packets;
+				}
+			}
+		}
+	}
+
+	if (idle_way >= 0) {
+		struct zx_np_flow_entry *v =
+			offload->slots[(bucket << 3) | idle_way];
+
+		zx_np_flow_remove_locked(offload, v);
+		offload->flows_evicted++;
+		return idle_way;
+	}
+	if (mice_way >= 0) {
+		struct zx_np_flow_entry *v =
+			offload->slots[(bucket << 3) | mice_way];
+
+		zx_np_flow_remove_locked(offload, v);
+		offload->flows_evicted++;
+		return mice_way;
+	}
+	return -1;
+}
+
 static void zx_np_flush_all_locked(struct zx279132_np_offload *offload)
 {
 	struct zx_np_flow_entry *entry, *tmp;
@@ -1695,7 +2150,7 @@ static void zx_np_flush_all_locked(struct zx279132_np_offload *offload)
 }
 
 static int zx_np_map_port(struct zx279132_eth *eth, const struct net_device *dev,
-			  u8 *port_out, bool *is_pon)
+			  u8 *port_out, bool *is_pon, u16 *miniolt_tpid_out)
 {
 	const struct zx279132_pon_np_ops *ops;
 	int i;
@@ -1705,9 +2160,15 @@ static int zx_np_map_port(struct zx279132_eth *eth, const struct net_device *dev
 
 	for (i = 0; i < eth->nr_ports; i++) {
 		if (eth->ports[i] && eth->ports[i]->ndev == dev) {
+			u16 tpid = eth->ports[i]->miniolt_tpid;
+
+			if (tpid && tpid != 0x0703U)
+				return -EOPNOTSUPP;
 			*port_out = eth->ports[i]->np_port;
 			if (is_pon)
 				*is_pon = false;
+			if (miniolt_tpid_out)
+				*miniolt_tpid_out = tpid;
 			return 0;
 		}
 	}
@@ -1720,6 +2181,8 @@ static int zx_np_map_port(struct zx279132_eth *eth, const struct net_device *dev
 		*port_out = 0;
 		if (is_pon)
 			*is_pon = true;
+		if (miniolt_tpid_out)
+			*miniolt_tpid_out = 0;
 		return 0;
 	}
 	rcu_read_unlock();
@@ -1838,10 +2301,8 @@ static int zx_np_map_wifi_egress(const struct zx279132_np_offload *offload,
 	is_4addr = !!(path->mtk_wdma.wcid & BIT(15));
 	txp_wcid = (is_4addr || offload->woe_wcid_mode) ? raw_wcid : 0x03ffU;
 
-	*port_out = (band_idx == 0) ? ZX279132_WOE_NP_PORT0 :
-				      ZX279132_WOE_NP_PORT1;
-	*eg_qid_out = (band_idx == 0) ? ZX279132_WOE_EG_QID0 :
-					ZX279132_WOE_EG_QID1;
+	*port_out = zx_np_wifi_band_port(offload->eth, band_idx);
+	*eg_qid_out = zx_np_wifi_band_qid(offload->eth, band_idx);
 	*wifi_txd1_out = 0x80000000U;
 	*wifi_txp_flags_out = offload->woe_txp_flags & 0xffffU;
 	*wifi_txp_dw9_out = (0x01U << 24) |
@@ -1907,7 +2368,9 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 	u8 ip4_buf[20] = { 0 };
 	u8 l4_buf[8] = { 0 };
 	u8 match_dmac[ETH_ALEN] = { 0 };
-	u8 eg_l2[28] = { 0 };
+	u8 mac_pair_id = 0;
+	bool mac_acquired = false;
+	u16 in_miniolt_tpid = 0, out_miniolt_tpid = 0;
 	bool has_eth_match = false;
 	bool has_dmac_mangle = false, has_smac_mangle = false;
 	bool is_ipv6 = false;
@@ -1927,11 +2390,22 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 	bool sport_en = false, dport_en = false;
 	u32 orig_sip4 = 0, orig_dip4 = 0, new_sip4 = 0, new_dip4 = 0;
 	u16 orig_sport = 0, orig_dport = 0, new_sport = 0, new_dport = 0;
-	u8 in_l2_len, eg_l2_len = 0, bucket;
+	u8 in_l2_len, eg_l2_len = 0;
+	u16 bucket;
 	u32 dev_mtu, tuple_mtu, l3_mtu, flow_mtu;
-	u32 row0[4], row1[4], row2[4], row3[4], row4[4], row5[4], row6[4];
+	u32 row0[4], row1[4], row2[4], row3[4];
 	int i, way, free_way = -1, ret;
 	u16 flow_id;
+
+	if (!READ_ONCE(offload->hw_ready) || !READ_ONCE(offload->enabled))
+		return -EOPNOTSUPP;
+
+	mutex_lock(&offload->lock);
+	if (zx_np_flow_lookup_locked(offload, cls_flow->cookie)) {
+		mutex_unlock(&offload->lock);
+		return 0;
+	}
+	mutex_unlock(&offload->lock);
 
 	if (!flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_BASIC) ||
 	    !flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS))
@@ -2005,9 +2479,39 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 	if (!indev)
 		return -EOPNOTSUPP;
 
-	ret = zx_np_map_port(eth, indev, &in_port, &in_is_pon);
+	ret = zx_np_map_port(eth, indev, &in_port, &in_is_pon, &in_miniolt_tpid);
 	if (ret)
 		goto out_put_in;
+
+	bucket = is_ipv6 ?
+		 zx_np_compute_bucket_v6(&v6.key->src, &v6.key->dst,
+					 ports.key->src, ports.key->dst,
+					 basic.key->ip_proto, in_port,
+					 offload->bucket_bits) :
+		 zx_np_compute_bucket_v4(v4.key->src, v4.key->dst,
+					 ports.key->src, ports.key->dst,
+					 basic.key->ip_proto, in_port,
+					 offload->bucket_bits);
+
+	if (!zx_np_bucket_has_free_way(offload, bucket) &&
+	    (time_before(jiffies,
+			 READ_ONCE(offload->bucket_evict_jiffies[bucket]) +
+			 ZX_NP_EVICT_BUCKET_COOLDOWN) ||
+	     !zx_np_challenger_qualified(tuple, basic.key->ip_proto))) {
+		mutex_lock(&offload->lock);
+		if (!zx_np_bucket_has_free_way(offload, bucket) &&
+		    (time_before(jiffies,
+				 offload->bucket_evict_jiffies[bucket] +
+				 ZX_NP_EVICT_BUCKET_COOLDOWN) ||
+		     !zx_np_challenger_qualified(tuple, basic.key->ip_proto))) {
+			offload->hash_full++;
+			offload->flows_failed++;
+			mutex_unlock(&offload->lock);
+			ret = -ENOSPC;
+			goto out_put_in;
+		}
+		mutex_unlock(&offload->lock);
+	}
 
 	for (i = 0; i < tuple->encap_num; i++) {
 		if (tuple->encap[i].proto == htons(ETH_P_PPP_SES)) {
@@ -2140,7 +2644,8 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 		goto out_put_in;
 	}
 
-	ret = zx_np_map_port(eth, outdev, &out_port, &out_is_pon);
+	ret = zx_np_map_port(eth, outdev, &out_port, &out_is_pon,
+			     &out_miniolt_tpid);
 	if (ret) {
 		if (!zx279132_woe_available()) {
 			if (tx_vlan || tx_pppoe ||
@@ -2176,6 +2681,15 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 		sport_en = false;
 	if (new_dport == orig_dport)
 		dport_en = false;
+
+	if (is_ipv6 && (sport_en || dport_en)) {
+		ret = -EOPNOTSUPP;
+		goto out_put_in;
+	}
+	if (out_is_wifi && tx_pppoe) {
+		ret = -EOPNOTSUPP;
+		goto out_put_in;
+	}
 
 	if (ctx->is_bridge) {
 		if (snat_en || dnat_en || sport_en || dport_en ||
@@ -2215,53 +2729,19 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 		eg_qid = (u16)(act_prio & 0x7U);
 	}
 
-	in_l2_len = ETH_HLEN + (rx_vlan ? VLAN_HLEN : 0) +
+	in_l2_len = ETH_HLEN + (in_miniolt_tpid ? 4U : 0U) +
+		    (rx_vlan ? VLAN_HLEN : 0) +
 		    (rx_pppoe ? PPPOE_SES_HLEN : 0);
 
-	/* Prebuild egress L2 header (14 / 18 / 22 / 26 bytes) */
-	ether_addr_copy(eg_l2 + 0, eth_buf + 0);
-	ether_addr_copy(eg_l2 + 6, eth_buf + 6);
-	eg_l2_len = 12;
-	if (tx_vlan) {
-		eg_l2[eg_l2_len++] = 0x81;
-		eg_l2[eg_l2_len++] = 0x00;
-		eg_l2[eg_l2_len++] = ((tx_pcp & 0x7U) << 5) |
-				     ((tx_vid >> 8) & 0x0fU);
-		eg_l2[eg_l2_len++] = tx_vid & 0xffU;
-	}
-	if (tx_pppoe) {
-		u16 ppp_proto = is_ipv6 ? PPP_IPV6 : PPP_IP;
-
-		eg_l2[eg_l2_len++] = 0x88;
-		eg_l2[eg_l2_len++] = 0x64;
-		eg_l2[eg_l2_len++] = 0x11;
-		eg_l2[eg_l2_len++] = 0x00;
-		eg_l2[eg_l2_len++] = (tx_pppoe_sid >> 8) & 0xffU;
-		eg_l2[eg_l2_len++] = tx_pppoe_sid & 0xffU;
-		eg_l2[eg_l2_len++] = 0x00; /* filled dynamically by PPU */
-		eg_l2[eg_l2_len++] = 0x00;
-		eg_l2[eg_l2_len++] = (ppp_proto >> 8) & 0xffU;
-		eg_l2[eg_l2_len++] = ppp_proto & 0xffU;
-	} else {
-		u16 eth_proto = is_ipv6 ? ETH_P_IPV6 : ETH_P_IP;
-
-		eg_l2[eg_l2_len++] = (eth_proto >> 8) & 0xffU;
-		eg_l2[eg_l2_len++] = eth_proto & 0xffU;
-	}
+	eg_l2_len = ETH_HLEN + (out_miniolt_tpid ? 4U : 0U) +
+		    (tx_vlan ? VLAN_HLEN : 0) +
+		    (tx_pppoe ? PPPOE_SES_HLEN : 0);
 
 	dev_mtu = READ_ONCE(outdev->mtu);
 	l3_mtu = (tx_pppoe && dev_mtu > 8U) ? (dev_mtu - 8U) : dev_mtu;
 	tuple_mtu = tuple->mtu ? (u32)tuple->mtu : ZX_NP_FLOW_L3_MTU_MAX;
 	flow_mtu = clamp_t(u32, min(l3_mtu, tuple_mtu), 576U,
 			   ZX_NP_FLOW_L3_MTU_MAX);
-
-	bucket = is_ipv6 ?
-		 zx_np_compute_bucket_v6(&v6.key->src, &v6.key->dst,
-					 ports.key->src, ports.key->dst,
-					 basic.key->ip_proto, in_port) :
-		 zx_np_compute_bucket_v4(v4.key->src, v4.key->dst,
-					 ports.key->src, ports.key->dst,
-					 basic.key->ip_proto, in_port);
 
 	entry = kzalloc(sizeof(*entry), GFP_KERNEL);
 	if (!entry) {
@@ -2284,12 +2764,20 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 	}
 
 	for (way = 0; way < ZX_NP_FLOW_WAYS; way++) {
-		u16 cand = ((u16)bucket << 3) | (u16)way;
+		u16 cand = (u16)((bucket << 3) | way);
 
 		if (!test_bit(cand, offload->slot_used)) {
 			free_way = way;
 			break;
 		}
+	}
+	if (free_way < 0 &&
+	    !time_before(jiffies,
+			 offload->bucket_evict_jiffies[bucket] +
+			 ZX_NP_EVICT_BUCKET_COOLDOWN) &&
+	    zx_np_challenger_qualified(tuple, basic.key->ip_proto)) {
+		WRITE_ONCE(offload->bucket_evict_jiffies[bucket], jiffies);
+		free_way = zx_np_evict_victim_locked(offload, bucket);
 	}
 	if (free_way < 0) {
 		offload->hash_full++;
@@ -2297,7 +2785,13 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 		goto out_unlock;
 	}
 
-	flow_id = ((u16)bucket << 3) | (u16)free_way;
+	flow_id = (u16)((bucket << 3) | free_way);
+
+	ret = zx_np_acquire_mac_pair_locked(offload, match_dmac, eth_buf + 6,
+					    &mac_pair_id);
+	if (ret)
+		goto out_unlock;
+	mac_acquired = true;
 
 	if (out_is_wifi_idm) {
 		u8 wifi_slot = 0;
@@ -2322,14 +2816,15 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 		  (u32)(rx_pppoe ? rx_pppoe_sid : 0U);
 	row0[2] = ((u32)flow_mtu << 16) |
 		  ((u32)eg_l2_len << 8) |
-		  (ctx->is_bridge ? ZX_FLOW_F_BRIDGE : 0U) |
 		  (tx_pppoe ? ZX_FLOW_F_TX_PPPOE : 0U) |
 		  (snat_en ? ZX_FLOW_F_SNAT : 0U) |
 		  (dnat_en ? ZX_FLOW_F_DNAT : 0U) |
 		  (sport_en ? ZX_FLOW_F_SPORT_MANGLE : 0U) |
 		  (dport_en ? ZX_FLOW_F_DPORT_MANGLE : 0U) |
-		  ZX_FLOW_F_CHECK_DMAC;
-	row0[3] = ((u32)gem_id << 16) |
+		  (tx_vlan ? ZX_FLOW_F_TX_VLAN : 0U) |
+		  (ctx->is_bridge ? ZX_FLOW_F_BRIDGE : 0U) |
+		  (out_miniolt_tpid ? ZX_FLOW_F_TX_MINIOLT : 0U);
+	row0[3] = ((u32)(out_is_wifi ? ((wifi_txp_dw9 >> 8) & 0x3ffU) : gem_id) << 16) |
 		  (((u32)eg_qid & 0x1ffU) << 7) |
 		  (out_port & 0x3fU);
 
@@ -2344,41 +2839,31 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 		row2[2] = 0;
 		row2[3] = 0;
 
-		memset(row3, 0, sizeof(row3));
+		row3[3] = 0;
 	} else {
 		for (i = 0; i < 4; i++) {
 			row1[i] = ntohl(v6.key->src.s6_addr32[i]);
 			row2[i] = ntohl(v6.key->dst.s6_addr32[i]);
 		}
-		row3[0] = ((u32)orig_sport << 16) | orig_dport;
-		row3[1] = ((u32)new_sport << 16) | new_dport;
-		row3[2] = 0;
-		row3[3] = 0;
+		row3[3] = ((u32)orig_sport << 16) | orig_dport;
 	}
 
-	for (i = 0; i < 4; i++)
-		row4[i] = get_unaligned_be32(eg_l2 + i * 4);
-	row5[0] = get_unaligned_be32(eg_l2 + 16);
-	row5[1] = get_unaligned_be32(eg_l2 + 20);
-	row5[2] = get_unaligned_be32(eg_l2 + 24);
-	row5[3] = 0;
-
-	row6[0] = get_unaligned_be32(match_dmac + 0);
-	row6[1] = ((u32)get_unaligned_be16(match_dmac + 4) << 16) |
-		  (out_is_wifi ? (wifi_txp_flags & 0xffffU) : 0U);
-	row6[2] = out_is_wifi ? wifi_txd1 : 0U;
-	row6[3] = out_is_wifi ? wifi_txp_dw9 : 0U;
+	row3[0] = get_unaligned_be32(eth_buf + 0); /* eg_dmac[0..3] */
+	row3[1] = ((u32)get_unaligned_be16(eth_buf + 4) << 16) |
+		  (tx_vlan ? (((u32)(tx_pcp & 0x7U) << 13) |
+			      (tx_vid & VLAN_VID_MASK)) : 0U);
+	row3[2] = ((u32)(out_is_wifi ? (wifi_txp_flags & 0xffffU) :
+			 (tx_pppoe ? tx_pppoe_sid : 0U)) << 16) |
+		  ((u32)(out_is_wifi ? (wifi_txp_dw9 & 0xffU) : 0U) << 8) |
+		  (mac_pair_id & 0x3fU);
 
 	{
-		u32 rbase = ZX_NP_ERAM_BASE_ROW + (u32)flow_id * ZX_NP_FLOW_ROWS;
+		u32 rbase = zx_np_slot_eram_row(offload, flow_id);
 
-		/* Write payload rows +1..+6 & zero STAT row before setting Row +0 valid=1 */
+		/* Write payload rows +1..+3 & zero STAT row before setting Row +0 valid=1 */
 		ret = zx_np_eram_write_row(offload, rbase + 1U, row1[0], row1[1], row1[2], row1[3]) ?:
 		      zx_np_eram_write_row(offload, rbase + 2U, row2[0], row2[1], row2[2], row2[3]) ?:
 		      zx_np_eram_write_row(offload, rbase + 3U, row3[0], row3[1], row3[2], row3[3]) ?:
-		      zx_np_eram_write_row(offload, rbase + 4U, row4[0], row4[1], row4[2], row4[3]) ?:
-		      zx_np_eram_write_row(offload, rbase + 5U, row5[0], row5[1], row5[2], row5[3]) ?:
-		      zx_np_eram_write_row(offload, rbase + 6U, row6[0], row6[1], row6[2], row6[3]) ?:
 		      zx_np_eram_write_row(offload, ZX_NP_STAT_BASE_ROW + flow_id, 0, 0, 0, 0) ?:
 		      zx_np_eram_write_row(offload, rbase + 0U, row0[0], row0[1], row0[2], row0[3]);
 		if (ret)
@@ -2386,11 +2871,13 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 	}
 
 	set_bit(flow_id, offload->slot_used);
+	offload->slots[flow_id] = entry;
 	entry->cookie = cls_flow->cookie;
 	entry->block = ctx->block;
 	entry->flow_id = flow_id;
 	entry->bucket = bucket;
 	entry->way = (u8)free_way;
+	entry->mac_pair_id = mac_pair_id;
 	entry->is_ipv6 = is_ipv6;
 	entry->is_bridge = ctx->is_bridge;
 	entry->out_is_wifi = out_is_wifi;
@@ -2419,12 +2906,16 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 		entry->sip6 = v6.key->src;
 		entry->dip6 = v6.key->dst;
 	}
-	entry->last_used = jiffies;
-	if (out_is_wifi && !out_is_wifi_idm &&
-	    out_port >= ZX279132_WOE_NP_PORT0 &&
-	    out_port < ZX279132_WOE_NP_PORT0 + ZX279132_WOE_NUM_ENGINES)
-		strscpy(offload->wifi_port_name[out_port - ZX279132_WOE_NP_PORT0],
-			outdev->name, IFNAMSIZ);
+	entry->added_jiffies = jiffies;
+	entry->active_jiffies = entry->added_jiffies;
+	entry->last_used = entry->added_jiffies;
+	if (out_is_wifi && !out_is_wifi_idm) {
+		int wband = zx_np_wifi_port_to_band(eth, out_port);
+
+		if (wband >= 0 && wband < ZX279132_WOE_NUM_ENGINES)
+			strscpy(offload->wifi_port_name[wband], outdev->name,
+				IFNAMSIZ);
+	}
 
 	hash_add(offload->flow_ht, &entry->hnode, entry->cookie);
 	list_add_tail(&entry->list, &offload->flow_list);
@@ -2437,6 +2928,8 @@ static int zx_np_flow_replace(struct zx279132_np_offload *offload,
 	return 0;
 
 out_unlock:
+	if (mac_acquired)
+		zx_np_release_mac_pair_locked(offload, mac_pair_id);
 	offload->flows_failed++;
 	mutex_unlock(&offload->lock);
 	kfree(entry);
@@ -2488,6 +2981,7 @@ static int zx_np_flow_stats(struct zx279132_np_offload *offload,
 		entry->total_bytes += delta_bytes;
 		if (delta_pkts || delta_bytes) {
 			entry->last_used = jiffies;
+			entry->active_jiffies = entry->last_used;
 			zx_np_account_port_stats(offload->eth, entry,
 						 delta_pkts, delta_bytes);
 		}
@@ -2634,7 +3128,7 @@ int zx279132_eth_setup_tc(struct net_device *ndev, enum tc_setup_type type,
 	if (!offload || !offload->hw_ready || type != TC_SETUP_FT)
 		return -EOPNOTSUPP;
 
-	if (zx_np_map_port(eth, ndev, &dummy_port, NULL))
+	if (zx_np_map_port(eth, ndev, &dummy_port, NULL, NULL))
 		return -EOPNOTSUPP;
 
 	return zx_np_setup_ft_block(offload, type_data, NULL, NULL, NULL, NULL);
@@ -2652,7 +3146,7 @@ static int zx_np_indr_setup_cb(struct net_device *ndev, struct Qdisc *sch,
 		return -EOPNOTSUPP;
 
 	/* Direct NP ports bind via zx279132_eth_setup_tc() */
-	if (!zx_np_map_port(offload->eth, ndev, &dummy_port, NULL))
+	if (!zx_np_map_port(offload->eth, ndev, &dummy_port, NULL, NULL))
 		return -EOPNOTSUPP;
 
 	return zx_np_setup_ft_block(offload, type_data, ndev, sch, data,
@@ -2699,10 +3193,11 @@ static bool zx_np_is_tracked_netdev(struct zx279132_eth *eth,
 
 	if (!dev)
 		return false;
-	if (!zx_np_map_port(eth, dev, &port, NULL))
+	if (!zx_np_map_port(eth, dev, &port, NULL, NULL))
 		return true;
 	if (is_vlan_dev(dev))
-		return !zx_np_map_port(eth, vlan_dev_real_dev(dev), &port, NULL);
+		return !zx_np_map_port(eth, vlan_dev_real_dev(dev), &port, NULL,
+				       NULL);
 	if (netif_is_bridge_master(dev))
 		return true;
 	return false;
@@ -2849,10 +3344,11 @@ static int zx_np_offload_debugfs_show(struct seq_file *m, void *v)
 		   offload->ppu_prog_len, ZX_PPU_PC_FAST_L3,
 		   ZX_PPU_PC_FAST_L3 + offload->ppu_prog_len - 1U);
 	seq_printf(m,
-		   "flows_active: %u added: %llu deleted: %llu failed: %llu hash_full: %llu\n",
+		   "flows_active: %u added: %llu deleted: %llu failed: %llu hash_full: %llu evicted: %llu flows_max: %u buckets: %u ways: %u\n",
 		   offload->flows_active, offload->flows_added,
 		   offload->flows_deleted, offload->flows_failed,
-		   offload->hash_full);
+		   offload->hash_full, offload->flows_evicted,
+		   offload->flows_max, offload->num_buckets, ZX_NP_FLOW_WAYS);
 	seq_printf(m,
 		   "hw_cnts: smct_c008=0x%08x sopc_343c4=0x%08x ppu_drop=%u ppu_cnt0=%u idm_rx_smct=%u uopc_nomci=%u smmu0_ikey=%u smmu0_stat_wt=0x%08x se_stat_vld=%u\n",
 		   readl(eth->nppt + 0x0c008U),
@@ -2881,8 +3377,8 @@ static int zx_np_offload_debugfs_show(struct seq_file *m, void *v)
 					    offload->wifi_port_name[i] :
 					    (i == 0 ? "woe0" : "woe1");
 
-			seq_printf(m, " %u=%s", ZX279132_WOE_NP_PORT0 + i,
-				   wname);
+			seq_printf(m, " %u=%s",
+				   zx_np_wifi_band_port(eth, (u8)i), wname);
 		}
 	} else {
 		for (i = 0; i < ZX_WIFI_MAX_SLOTS; i++) {
@@ -2908,7 +3404,7 @@ static int zx_np_offload_debugfs_show(struct seq_file *m, void *v)
 	}
 	if (zx279132_woe_available()) {
 		for (i = 0; i < ZX279132_WOE_NUM_ENGINES; i++) {
-			u32 p = ZX279132_WOE_NP_PORT0 + i;
+			u32 p = zx_np_wifi_band_port(eth, (u8)i);
 
 			seq_printf(m, " woe%d_rx=%llu woe%d_tx=%llu",
 				   i, offload->snap_port_rx_bytes[p],
@@ -2942,10 +3438,15 @@ static int zx_np_offload_debugfs_show(struct seq_file *m, void *v)
 	}
 
 	seq_printf(m,
-		   "ppu_cluster: cores=%u clk_mhz=900 se_clk_mhz=500 en_mask=0x%02x busy_mask=0x%02x\n",
+		   "ppu_cluster: cores=%u clk_mhz=%u se_clk_mhz=500 en_mask=0x%02x busy_mask=0x%02x\n",
 		   ZX_PPU_NUM_MES,
+		   eth->is_zx279133 ? 1000U : 900U,
 		   readl(eth->pps + ZX_PPU_ME_ENABLE_MASK) & 0xffU,
 		   readl(eth->pps + ZX_PPU_ME_BUSY_MASK) & 0xffU);
+	if (eth->is_zx279133)
+		seq_printf(m, "chip201: present=%u soc_pcs_10g=%u\n",
+			   eth->has_chip201 ? 1U : 0U,
+			   (readl(eth->nppt + 0x0084) & BIT(0)) ? 1U : 0U);
 	for (i = 0; i < ZX_PPU_NUM_MES; i++) {
 		seq_printf(m,
 			   "ppu_me%d: in_pkts=%llu out_pkts=%llu ikey_req=%llu hit_pkts=%llu\n",
@@ -3060,8 +3561,34 @@ int zx279132_np_offload_init(struct zx279132_eth *eth)
 	}
 
 	offload->eth = eth;
+	if (eth->is_zx279133) {
+		offload->num_buckets = ZX_NP_MAX_BUCKETS_133;
+		offload->bucket_bits = 10U;
+		offload->total_slots = ZX_NP_MAX_BUCKETS_133 * ZX_NP_FLOW_WAYS;
+		offload->flows_max = offload->total_slots -
+				     ZX_NP_133_MAC_RSV_BUCKETS;
+		offload->eram_base_row = 0x0000U;
+		offload->eram_sdt_depth = 0xa000U;
+		offload->stat_depth_rows = offload->total_slots;
+	} else {
+		offload->num_buckets = ZX_NP_MAX_BUCKETS_132;
+		offload->bucket_bits = 9U;
+		offload->total_slots = ZX_NP_MAX_BUCKETS_132 * ZX_NP_FLOW_WAYS;
+		offload->flows_max = offload->total_slots;
+		offload->eram_base_row = ZX_NP_132_ERAM_BASE_ROW;
+		offload->eram_sdt_depth = offload->total_slots * ZX_NP_FLOW_ROWS +
+					  ZX_NP_MAC_PAIRS_MAX;
+		offload->stat_depth_rows = offload->total_slots;
+	}
 	mutex_init(&offload->lock);
 	spin_lock_init(&offload->se_lock);
+	{
+		unsigned long init_ev = jiffies - ZX_NP_EVICT_BUCKET_COOLDOWN;
+		u32 b;
+
+		for (b = 0; b < ZX_NP_MAX_BUCKETS_133; b++)
+			offload->bucket_evict_jiffies[b] = init_ev;
+	}
 	hash_init(offload->flow_ht);
 	INIT_LIST_HEAD(&offload->flow_list);
 	INIT_LIST_HEAD(&offload->block_cb_list);
@@ -3075,7 +3602,7 @@ int zx279132_np_offload_init(struct zx279132_eth *eth)
 		goto err_free;
 	}
 
-	ret = zx_np_build_fast_l3_ppu(ppu_asm);
+	ret = zx_np_build_fast_l3_ppu(eth, ppu_asm);
 	if (ret) {
 		dev_err(eth->dev, "Fast-L3 PPU microcode assembly failed: %d\n",
 			ret);
@@ -3111,7 +3638,9 @@ int zx279132_np_offload_init(struct zx279132_eth *eth)
 	else
 		offload->indr_registered = true;
 
-	offload->dbg_dir = debugfs_create_dir("zx279132-np", NULL);
+	offload->dbg_dir = debugfs_create_dir(eth->is_zx279133 ?
+					      "zx279133-np" : "zx279132-np",
+					      NULL);
 	if (!IS_ERR_OR_NULL(offload->dbg_dir)) {
 		offload->dbg_offload =
 			debugfs_create_file("offload", 0444, offload->dbg_dir,
@@ -3127,7 +3656,8 @@ int zx279132_np_offload_init(struct zx279132_eth *eth)
 
 	eth->offload = offload;
 	dev_info(eth->dev,
-		 "ZX279132 NP hardware flow offload ready (PPU PC=0x%04x..0x%04x, %u insns)\n",
+		 "ZX279132 NP hardware flow offload ready (ERAM %u flows = %ux%u, PPU PC=0x%04x..0x%04x, %u insns)\n",
+		 offload->flows_max, offload->num_buckets, ZX_NP_FLOW_WAYS,
 		 ZX_PPU_PC_FAST_L3,
 		 ZX_PPU_PC_FAST_L3 + offload->ppu_prog_len - 1U,
 		 offload->ppu_prog_len);
