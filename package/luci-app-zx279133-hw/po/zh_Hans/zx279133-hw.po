@@ -189,17 +189,17 @@ msgstr "%d 条指令"
 msgid "ERAM Capacity"
 msgstr "ERAM 容量"
 
-msgid "%d flows (256×8)"
-msgstr "%d 条 (256×8)"
+msgid "%d flows (%d×%d)"
+msgstr "%d 条 (%d×%d)"
 
-msgid "ERAM Hash Table (256 buckets × 8 ways)"
-msgstr "ERAM 哈希流表（256 桶 × 8 路）"
+msgid "ERAM Hash Table (%d buckets × %d ways)"
+msgstr "ERAM 哈希流表（%d 桶 × %d 路）"
 
 msgid "%d / %d active"
 msgstr "%d / %d 条活跃"
 
-msgid "Added %s · Deleted %s · Hash full %s"
-msgstr "累计添加 %s · 删除 %s · 哈希满 %s"
+msgid "Added %s · Deleted %s · Evicted %s · Hash full %s"
+msgstr "累计添加 %s · 删除 %s · 智能淘汰 %s · 哈希满 %s"
 
 msgid "NP Hardware Forwarding (WAN & LAN/Wi-Fi)"
 msgstr "NP 硬件转发统计（WAN 与内网/无线）"

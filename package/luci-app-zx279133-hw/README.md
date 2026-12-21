@@ -8,7 +8,7 @@
 
 - **SoC / 双核 1.1GHz A53 负载与温度**：实时展示 `CPU0`~`CPU1` 占用率、总占用率、系统平均负载（`/proc/stat`、`/proc/loadavg`）以及 SoC PVT 与双频 Wi-Fi（`phy0`/`phy1`）温度传感器。
 - **接收光功率 / 温度摘要**：读取 BOSA 光前端（`/sys/kernel/debug/zx279133-xpon/status`，不可用时自动回退 `ponctl`）的 RX/TX 光功率、温度、供电电压、BOSA 型号与 ONU 在线状态（O5）。
-- **8 核 NPU 微引擎与 NP 硬件流卸载**：读取 `/sys/kernel/debug/zx279133-np/offload`，实时展示 8 颗 1GHz PPU 微引擎（`NPU0`~`NPU7`）负载与转发包率（pps）、SPA 加速状态、PPU 微码指令数、ERAM（256 桶 × 8 路 = 2048 槽位）活跃流数、WAN 上/下行及 LAN/Wi-Fi 硬加速吞吐（Mbps），以及 `Chip_201` 10GBASE-R 级联通道状态。
+- **8 核 NPU 微引擎与 NP 硬件流卸载**：读取 `/sys/kernel/debug/zx279133-np/offload`，实时展示 8 颗 1GHz PPU 微引擎（`NPU0`~`NPU7`）负载与转发包率（pps）、SPA 加速状态、PPU 微码指令数、ERAM（动态显示桶×路容量，ZX279133 为 1024 桶 × 8 路 = 8176 可用槽位）活跃流数、智能淘汰计数、WAN 上/下行及 LAN/Wi-Fi 硬加速吞吐（Mbps），以及 `Chip_201` 10GBASE-R 级联通道状态。
 - **WOE v2 Wi-Fi 硬件加速监控**：读取 `/sys/kernel/debug/zx279133-np/woe`，展示 `WOE0`（2.4G，NP Port 49）与 `WOE1`（5G，NP Port 50）+ MT7916 WFDMA 硬件发送计数、32 MiB 专用 DDR 与 TKPLA Token 池状态。
 - **物理内存摘要**：展示已用/总内存、保留内存与可用内存（`/proc/meminfo`）。
 - **物理网口实时速率（Mbps）**：展示 `PON0`、`LAN1`（经 `Chip_201` 支持 2.5G 高亮）与 `LAN2`~`LAN4` 千兆网口的连接速率/双工、实时 `↓ 接收 / ↑ 发送（Mbps）` 与含 NP 硬加速路径在内的累计流量。

@@ -473,9 +473,12 @@ function read_np() {
 		cores: [],
 		flows_active: 0,
 		flows_max: 2048,
+		buckets: 256,
+		ways: 8,
 		flows_added: 0,
 		flows_deleted: 0,
 		flows_failed: 0,
+		flows_evicted: 0,
 		hash_full: 0,
 		hw_bytes_total: 0,
 		hw_pkts_total: 0,
@@ -552,6 +555,20 @@ function read_np() {
 		np.flows_deleted = +m[3];
 		np.flows_failed = +m[4];
 		np.hash_full = +m[5];
+	}
+
+	m = match(text, /evicted:\s*(\d+)/);
+	if (m)
+		np.flows_evicted = +m[1];
+
+	m = match(text, /flows_max:\s*(\d+)/);
+	if (m)
+		np.flows_max = +m[1];
+
+	m = match(text, /buckets:\s*(\d+)\s+ways:\s*(\d+)/);
+	if (m) {
+		np.buckets = +m[1];
+		np.ways = +m[2];
 	}
 
 	m = match(text, /ppu_drop=(\d+)\s+ppu_cnt0=(\d+)\s+idm_rx_smct=(\d+)\s+uopc_nomci=(\d+)\s+smmu0_ikey=(\d+)\s+\S+\s+se_stat_vld=(\d+)/);

@@ -696,6 +696,8 @@ function renderPortsAndNpSection(data, prev, dtSec) {
 		]);
 	} else {
 		var npCap = np.flows_max || 2048;
+		var npBuckets = np.buckets || 256;
+		var npWays = np.ways || 8;
 		var spaStatusText = !np.enabled ? _('Off') :
 			(np.spa_active ? _('Accelerating') : _('Standby'));
 		var spaBadgeCls = !np.enabled ? 'zx133-hw-badge-muted' :
@@ -850,19 +852,20 @@ function renderPortsAndNpSection(data, prev, dtSec) {
 							'zx133-hw-badge-primary' : 'zx133-hw-badge-muted')
 					}, _('PPU Microcode') + ': ' + _('%d insns').format(np.ppu_prog_len || 0)),
 					E('span', { 'class': 'zx133-hw-badge zx133-hw-badge-muted' },
-						_('ERAM Capacity') + ': ' + _('%d flows (256×8)').format(npCap))
+						_('ERAM Capacity') + ': ' + _('%d flows (%d×%d)').format(npCap, npBuckets, npWays))
 				])
 			]),
 			npuCoresBox,
 			E('div', { 'class': 'zx133-hw-pp-grid' }, [
 				E('div', { 'class': 'zx133-hw-pp-card' }, [
-					E('div', { 'class': 'zx133-hw-muted' }, _('ERAM Hash Table (256 buckets × 8 ways)')),
+					E('div', { 'class': 'zx133-hw-muted' }, _('ERAM Hash Table (%d buckets × %d ways)').format(npBuckets, npWays)),
 					E('div', { 'class': 'zx133-hw-pp-val zx133-hw-mono' },
 						_('%d / %d active').format(np.flows_active || 0, npCap)),
 					E('div', { 'class': 'zx133-hw-muted zx133-hw-mono' },
-						_('Added %s · Deleted %s · Hash full %s').format(
+						_('Added %s · Deleted %s · Evicted %s · Hash full %s').format(
 							formatCount(np.flows_added),
 							formatCount(np.flows_deleted),
+							formatCount(np.flows_evicted || 0),
 							formatCount(np.hash_full)
 						))
 				]),

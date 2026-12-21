@@ -160,16 +160,16 @@ msgstr ""
 msgid "ERAM Capacity"
 msgstr ""
 
-msgid "%d flows (256×8)"
+msgid "%d flows (%d×%d)"
 msgstr ""
 
-msgid "ERAM Hash Table (256 buckets × 8 ways)"
+msgid "ERAM Hash Table (%d buckets × %d ways)"
 msgstr ""
 
 msgid "%d / %d active"
 msgstr ""
 
-msgid "Added %s · Deleted %s · Hash full %s"
+msgid "Added %s · Deleted %s · Evicted %s · Hash full %s"
 msgstr ""
 
 msgid "NP Hardware Forwarding (UP / DN)"
