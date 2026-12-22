@@ -317,7 +317,7 @@
  static struct airoha_npu *airoha_ppe_npu_get(struct airoha_eth *eth)
  {
  	struct airoha_npu *npu = airoha_npu_get(eth->dev);
-@@ -1666,10 +1909,20 @@ static int airoha_ppe_wait_for_npu_init(
+@@ -1666,10 +1909,24 @@ static int airoha_ppe_wait_for_npu_init(
  
  static int airoha_ppe_offload_setup(struct airoha_eth *eth)
  {
@@ -327,8 +327,12 @@
  	int err, ppe_num_stats_entries;
  
 +	if (airoha_ppe_use_cpu_init(eth)) {
++		int i;
++
 +		airoha_ppe_an7581_hw_init(eth);
 +		airoha_ppe_hw_init(ppe);
++		for (i = 0; i < eth->soc->num_ppe; i++)
++			airoha_fe_wr(eth, REG_PPE_BIND_RATE(i), 0x00050005);
 +		WRITE_ONCE(ppe->hw_initialized, true);
 +		synchronize_rcu();
 +
@@ -339,7 +343,7 @@
  	if (IS_ERR(npu))
  		return PTR_ERR(npu);
  
-@@ -1693,6 +1946,7 @@ static int airoha_ppe_offload_setup(stru
+@@ -1693,6 +1950,7 @@ static int airoha_ppe_offload_setup(stru
  	airoha_ppe_hw_init(ppe);
  	airoha_ppe_foe_flow_stats_reset(ppe, npu);
  
@@ -347,7 +351,7 @@
  	rcu_assign_pointer(eth->npu, npu);
  	synchronize_rcu();
  
-@@ -1719,7 +1973,7 @@ int airoha_ppe_setup_tc_block_cb(struct
+@@ -1719,7 +1977,7 @@ int airoha_ppe_setup_tc_block_cb(struct
  
  	mutex_lock(&flow_offload_mutex);
  
@@ -356,7 +360,7 @@
  		err = airoha_ppe_offload_setup(eth);
  	if (!err)
  		err = airoha_ppe_flow_offload_cmd(eth, type_data);
-@@ -1954,16 +2208,27 @@ error_flow_table_destroy:
+@@ -1954,16 +2212,27 @@ error_flow_table_destroy:
  
  void airoha_ppe_deinit(struct airoha_eth *eth)
  {

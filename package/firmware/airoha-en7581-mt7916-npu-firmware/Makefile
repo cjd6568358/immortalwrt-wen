@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=airoha-en7581-mt7916-npu-firmware
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 
 PKG_CONFIG_DEPENDS:=CONFIG_AIROHA_MT7916_TDMA_LENGTH_GUARD
 PKG_CONFIG_DEPENDS+=CONFIG_AIROHA_MT7916_PIPELINE_ORDER
@@ -40,7 +40,7 @@ define Package/airoha-en7581-mt7916-npu-firmware/config
 	config AIROHA_MT7916_TDMA_ENQUEUE_LOCK
 		bool "Serialize MT7916 NPU TDMA enqueue (experimental)"
 		depends on AIROHA_MT7916_PIPELINE_ORDER
-		default n
+		default y
 		help
 		  Serialize shared TDMA ring producers with firmware hardware lock 10.
 		  Fence lock acquisition, descriptor publication and the TDMA doorbell.
