@@ -262,6 +262,7 @@ define Device/znxt_zn515xg-d
     kmod-sched kmod-tcp-bbr \
     luci luci-ssl default-settings-chn luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn \
     luci-app-pon luci-i18n-pon-zh-cn \
+    luci-app-an7581-hw luci-i18n-an7581-hw-zh-cn \
     luci-app-iptv luci-i18n-iptv-zh-cn \
     omcproxy luci-app-omcproxy luci-i18n-omcproxy-zh-cn \
     udpxy luci-app-udpxy luci-i18n-udpxy-zh-cn igmpproxy

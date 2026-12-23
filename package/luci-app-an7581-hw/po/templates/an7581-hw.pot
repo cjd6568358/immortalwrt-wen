@@ -1,0 +1,252 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Hardware Status"
+msgstr ""
+
+msgid "AN7581 Hardware Status"
+msgstr ""
+
+msgid "Auto refresh: On (3s)"
+msgstr ""
+
+msgid "Auto refresh: Paused"
+msgstr ""
+
+msgid "Refresh now"
+msgstr ""
+
+msgid "Not active"
+msgstr ""
+
+msgid "Unavailable"
+msgstr ""
+
+msgid "No optical signal"
+msgstr ""
+
+msgid "O5 Online"
+msgstr ""
+
+msgid "Signal OK"
+msgstr ""
+
+msgid "No CPU core data"
+msgstr ""
+
+msgid "SoC / CPU Load & Temp"
+msgstr ""
+
+msgid "Total %d%%"
+msgstr ""
+
+msgid "Sampling..."
+msgstr ""
+
+msgid "RX Optical Power / Temp"
+msgstr ""
+
+msgid "Physical Memory (%d MB)"
+msgstr ""
+
+msgid "Physical Memory"
+msgstr ""
+
+msgid "Reserved %d MiB · Free %d MiB"
+msgstr ""
+
+msgid "PPE + NPU Active"
+msgstr ""
+
+msgid "PPE Ready"
+msgstr ""
+
+msgid "Disabled"
+msgstr ""
+
+msgid "Total ↓ %s · ↑ %s · LAN %s"
+msgstr ""
+
+msgid "Total ↓ 0 B · ↑ 0 B · LAN 0 B"
+msgstr ""
+
+msgid "Dual-PPE & 98K NPU Offload"
+msgstr ""
+
+msgid "%d× RV32 NPU @ %dMHz + %d× PPE + WED%d"
+msgstr ""
+
+msgid "%d bound / %d active"
+msgstr ""
+
+msgid "Disconnected"
+msgstr ""
+
+msgid "EN8811H ready (2.5G)"
+msgstr ""
+
+msgid "No carrier"
+msgstr ""
+
+msgid "Optical"
+msgstr ""
+
+msgid "Half"
+msgstr ""
+
+msgid "Full"
+msgstr ""
+
+msgid "Up"
+msgstr ""
+
+msgid "Link Up"
+msgstr ""
+
+msgid "RX"
+msgstr ""
+
+msgid "TX"
+msgstr ""
+
+msgid "Total RX"
+msgstr ""
+
+msgid "Total TX"
+msgstr ""
+
+msgid "No physical Ethernet/PON interfaces found."
+msgstr ""
+
+msgid "Accelerating"
+msgstr ""
+
+msgid "Standby"
+msgstr ""
+
+msgid "CPU%s QDMA0 · CPU%s QDMA1 · CPU%s NPU/Wi-Fi · CPU%s USB"
+msgstr ""
+
+msgid "Dual-PPE Hardware Flow Table & QDMA 16K SRAM Engine"
+msgstr ""
+
+msgid "Dual-PPE"
+msgstr ""
+
+msgid "Fast bind: L2B=%d / L3=%d pkts"
+msgstr ""
+
+msgid "SRAM Table: %d entries (%d× 8K)"
+msgstr ""
+
+msgid "PPE FOE Hardware Flow Table"
+msgstr ""
+
+msgid "%d bound / %d active entries"
+msgstr ""
+
+msgid "IPv4 %d · IPv6 %d · TCP %d · UDP %d · SW %d"
+msgstr ""
+
+msgid "Hardware Forwarding Throughput (WAN & LAN/Wi-Fi)"
+msgstr ""
+
+msgid "WAN DN"
+msgstr ""
+
+msgid "WAN UP"
+msgstr ""
+
+msgid "LAN/Wi-Fi"
+msgstr ""
+
+msgid "pkts"
+msgstr ""
+
+msgid "Slow-path CPU bridge pkts: %s"
+msgstr ""
+
+msgid "QDMA Buffer Pool & Quad-Core SMP Isolation"
+msgstr ""
+
+msgid "QDMA0 %d MiB · QDMA1 %d MiB"
+msgstr ""
+
+msgid "RPS: %s · NPU WDT: %d"
+msgstr ""
+
+msgid "Off"
+msgstr ""
+
+msgid "On"
+msgstr ""
+
+msgid "%s · TX %s"
+msgstr ""
+
+msgid "%s · Learn %s"
+msgstr ""
+
+msgid "Active"
+msgstr ""
+
+msgid "Direct Active"
+msgstr ""
+
+msgid "Started"
+msgstr ""
+
+msgid "MT7916 Wi-Fi Hardware Offload (WED1 TX + 98K NPU Direct RX)"
+msgstr ""
+
+msgid "WED%d Downlink (TX)"
+msgstr ""
+
+msgid "98K NPU Uplink (RX)"
+msgstr ""
+
+msgid "Wi-Fi Offload Engines (%d× RV32 @ %dMHz + WED%d v1)"
+msgstr ""
+
+msgid "HW TX %s · Slow-path RX %s"
+msgstr ""
+
+msgid "WED1 Downlink TX (PSE → WDMA1 → WED1 → MT7916)"
+msgstr ""
+
+msgid "2.4G %s · 5G %s MSDU"
+msgstr ""
+
+msgid "Token pool 4096 · BA miss %s/%s"
+msgstr ""
+
+msgid "98K NPU Direct RX (MT7916 → 98K RV32 → TDMA → PPE0)"
+msgstr ""
+
+msgid "%d× RV32 @ %dMHz · PPE learn %s"
+msgstr ""
+
+msgid "First-pkt 2.4G %s · 5G %s"
+msgstr ""
+
+msgid "Invalid/Alloc errors: %d · Model %d Port %d"
+msgstr ""
+
+msgid "NPU Reserved Memory & Radio Temps"
+msgstr ""
+
+msgid "PKT %d MiB · RV32 %d MiB · BA %d MiB"
+msgstr ""
+
+msgid "Radio temp"
+msgstr ""
+
+msgid "TDMA HW Enqueue Lock: %s"
+msgstr ""
+
+msgid "Enabled"
+msgstr ""
+
+msgid "Physical Network Interfaces & AN7581 Hardware Acceleration"
+msgstr ""

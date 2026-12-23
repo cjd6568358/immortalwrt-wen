@@ -1,0 +1,13 @@
+{
+	"admin/status/an7581-hw": {
+		"title": "Hardware Status",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "an7581-hw/status"
+		},
+		"depends": {
+			"acl": [ "luci-app-an7581-hw" ]
+		}
+	}
+}

@@ -1,0 +1,259 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-an7581-hw\n"
+"Last-Translator: czghzh <czghzh@users.noreply.github.com>\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+"Language-Team: Chinese (Simplified)\n"
+"MIME-Version: 1.0\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Hardware Status"
+msgstr "硬件状态"
+
+msgid "AN7581 Hardware Status"
+msgstr "AN7581 硬件状态"
+
+msgid "Auto refresh: On (3s)"
+msgstr "自动刷新：开 (3s)"
+
+msgid "Auto refresh: Paused"
+msgstr "自动刷新：已暂停"
+
+msgid "Refresh now"
+msgstr "立即刷新"
+
+msgid "Not active"
+msgstr "未激活"
+
+msgid "Unavailable"
+msgstr "不可用"
+
+msgid "No optical signal"
+msgstr "无光信号"
+
+msgid "O5 Online"
+msgstr "O5 在线"
+
+msgid "Signal OK"
+msgstr "光信号正常"
+
+msgid "No CPU core data"
+msgstr "无 CPU 核心数据"
+
+msgid "SoC / CPU Load & Temp"
+msgstr "SoC / CPU 负载与温度"
+
+msgid "Total %d%%"
+msgstr "总 %d%%"
+
+msgid "Sampling..."
+msgstr "采样中..."
+
+msgid "RX Optical Power / Temp"
+msgstr "接收光功率 / 温度"
+
+msgid "Physical Memory (%d MB)"
+msgstr "物理内存（%d MB）"
+
+msgid "Physical Memory"
+msgstr "物理内存"
+
+msgid "Reserved %d MiB · Free %d MiB"
+msgstr "保留 %d MiB · 可用 %d MiB"
+
+msgid "PPE + NPU Active"
+msgstr "PPE + NPU 加速中"
+
+msgid "PPE Ready"
+msgstr "PPE 就绪"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "Total ↓ %s · ↑ %s · LAN %s"
+msgstr "累计 ↓ %s · ↑ %s · 内网 %s"
+
+msgid "Total ↓ 0 B · ↑ 0 B · LAN 0 B"
+msgstr "累计 ↓ 0 B · ↑ 0 B · 内网 0 B"
+
+msgid "Dual-PPE & 98K NPU Offload"
+msgstr "双擎 PPE 与 98K NPU 卸载"
+
+msgid "%d× RV32 NPU @ %dMHz + %d× PPE + WED%d"
+msgstr "%d× RV32 NPU @ %dMHz + %d× PPE + WED%d"
+
+msgid "%d bound / %d active"
+msgstr "%d 硬绑定 / %d 活跃流"
+
+msgid "Disconnected"
+msgstr "未连接"
+
+msgid "EN8811H ready (2.5G)"
+msgstr "EN8811H 就绪 (2.5G)"
+
+msgid "No carrier"
+msgstr "无载波"
+
+msgid "Optical"
+msgstr "光口"
+
+msgid "Half"
+msgstr "半双工"
+
+msgid "Full"
+msgstr "全双工"
+
+msgid "Up"
+msgstr "已连接"
+
+msgid "Link Up"
+msgstr "已连接"
+
+msgid "RX"
+msgstr "接收"
+
+msgid "TX"
+msgstr "发送"
+
+msgid "Total RX"
+msgstr "累计 RX"
+
+msgid "Total TX"
+msgstr "累计 TX"
+
+msgid "No physical Ethernet/PON interfaces found."
+msgstr "未检测到物理以太网或 PON 接口。"
+
+msgid "Accelerating"
+msgstr "加速中"
+
+msgid "Standby"
+msgstr "待命"
+
+msgid "CPU%s QDMA0 · CPU%s QDMA1 · CPU%s NPU/Wi-Fi · CPU%s USB"
+msgstr "CPU%s QDMA0 · CPU%s QDMA1 · CPU%s NPU/Wi-Fi · CPU%s USB"
+
+msgid "Dual-PPE Hardware Flow Table & QDMA 16K SRAM Engine"
+msgstr "双擎 PPE 硬件流表与 QDMA 16K SRAM 引擎"
+
+msgid "Dual-PPE"
+msgstr "PPE 双擎"
+
+msgid "Fast bind: L2B=%d / L3=%d pkts"
+msgstr "快速绑定: L2B=%d / L3=%d 包"
+
+msgid "SRAM Table: %d entries (%d× 8K)"
+msgstr "SRAM 流表: %d 条 (%d× 8K)"
+
+msgid "PPE FOE Hardware Flow Table"
+msgstr "PPE FOE 硬件流表状态"
+
+msgid "%d bound / %d active entries"
+msgstr "%d 条硬绑定 / %d 条活跃"
+
+msgid "IPv4 %d · IPv6 %d · TCP %d · UDP %d · SW %d"
+msgstr "IPv4 %d · IPv6 %d · TCP %d · UDP %d · 软加速 %d"
+
+msgid "Hardware Forwarding Throughput (WAN & LAN/Wi-Fi)"
+msgstr "硬件转发实时吞吐（WAN 与内网/无线）"
+
+msgid "WAN DN"
+msgstr "WAN 下行"
+
+msgid "WAN UP"
+msgstr "WAN 上行"
+
+msgid "LAN/Wi-Fi"
+msgstr "内网/无线"
+
+msgid "pkts"
+msgstr "包"
+
+msgid "Slow-path CPU bridge pkts: %s"
+msgstr "慢路径 CPU 桥接包: %s"
+
+msgid "QDMA Buffer Pool & Quad-Core SMP Isolation"
+msgstr "QDMA 缓冲池与四核 SMP 硬隔离"
+
+msgid "QDMA0 %d MiB · QDMA1 %d MiB"
+msgstr "QDMA0 %d MiB · QDMA1 %d MiB"
+
+msgid "RPS: %s · NPU WDT: %d"
+msgstr "RPS: %s · NPU 看门狗超时: %d"
+
+msgid "Off"
+msgstr "已关闭"
+
+msgid "On"
+msgstr "已开启"
+
+msgid "%s · TX %s"
+msgstr "%s · 硬发 %s"
+
+msgid "%s · Learn %s"
+msgstr "%s · 首包 %s"
+
+msgid "Active"
+msgstr "加速中"
+
+msgid "Direct Active"
+msgstr "直通加速"
+
+msgid "Started"
+msgstr "已启动"
+
+msgid "MT7916 Wi-Fi Hardware Offload (WED1 TX + 98K NPU Direct RX)"
+msgstr "MT7916 无线硬件加速（WED1 下行 TX + 98K NPU 上行直通 RX）"
+
+msgid "WED%d Downlink (TX)"
+msgstr "WED%d 下行 (TX)"
+
+msgid "98K NPU Uplink (RX)"
+msgstr "98K NPU 上行 (RX)"
+
+msgid "Wi-Fi Offload Engines (%d× RV32 @ %dMHz + WED%d v1)"
+msgstr "无线硬件加速引擎（%d× RV32 @ %dMHz + WED%d v1）"
+
+msgid "HW TX %s · Slow-path RX %s"
+msgstr "硬发送 %s · 慢路径首包 %s"
+
+msgid "WED1 Downlink TX (PSE → WDMA1 → WED1 → MT7916)"
+msgstr "WED1 无线下行硬发送（PSE → WDMA1 → WED1 → MT7916）"
+
+msgid "2.4G %s · 5G %s MSDU"
+msgstr "2.4G %s · 5G %s MSDU"
+
+msgid "Token pool 4096 · BA miss %s/%s"
+msgstr "Token 池 4096 · BA 失配 %s/%s"
+
+msgid "98K NPU Direct RX (MT7916 → 98K RV32 → TDMA → PPE0)"
+msgstr "98K NPU 无线上行直通（MT7916 → 98K RV32 → TDMA → PPE0）"
+
+msgid "%d× RV32 @ %dMHz · PPE learn %s"
+msgstr "%d× RV32 @ %dMHz · PPE 建流学习 %s"
+
+msgid "First-pkt 2.4G %s · 5G %s"
+msgstr "慢路径首包 2.4G %s · 5G %s"
+
+msgid "Invalid/Alloc errors: %d · Model %d Port %d"
+msgstr "异常/分配失败: %d · 模型 %d 端口 %d"
+
+msgid "NPU Reserved Memory & Radio Temps"
+msgstr "NPU 专用内存池与无线射频温度"
+
+msgid "PKT %d MiB · RV32 %d MiB · BA %d MiB"
+msgstr "PKT %d MiB · RV32 %d MiB · BA %d MiB"
+
+msgid "Radio temp"
+msgstr "射频温度"
+
+msgid "TDMA HW Enqueue Lock: %s"
+msgstr "TDMA 硬件入队锁: %s"
+
+msgid "Enabled"
+msgstr "已启用"
+
+msgid "Physical Network Interfaces & AN7581 Hardware Acceleration"
+msgstr "物理网络接口与 AN7581 硬件加速引擎"

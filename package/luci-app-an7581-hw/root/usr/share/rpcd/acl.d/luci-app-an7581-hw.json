@@ -1,0 +1,10 @@
+{
+	"luci-app-an7581-hw": {
+		"description": "Grant ubus access to AN7581 Hardware Status",
+		"read": {
+			"ubus": {
+				"luci.an7581-hw": [ "status" ]
+			}
+		}
+	}
+}
