@@ -57,10 +57,22 @@ jobs:
           CONFIG_TARGET_zx279131=y
           CONFIG_TARGET_zx279131_generic=y
           CONFIG_TARGET_zx279131_generic_DEVICE_zte_f7610u=y
+          CONFIG_DEVEL=y
+          CONFIG_RUST_TOOLCHAINOPTS=y
+          CONFIG_RUST_TOOLCHAIN_PREBUILT=y
+          # CONFIG_RUST_TOOLCHAIN_BUILD is not set
+          # CONFIG_RUST_TOOLCHAIN_HOST is not set
+          # CONFIG_RUST_TOOLCHAIN_NONE is not set
+          # CONFIG_KERNEL_RUST is not set
+          # CONFIG_BUILD_BINDGEN is not set
+          # CONFIG_USE_CBINDGEN is not set
+          # CONFIG_USE_CORROSION is not set
           EOF
           make defconfig
           grep -q '^CONFIG_TARGET_zx279131_generic_DEVICE_zte_f7610u=y' .config
+          grep -q '^CONFIG_USE_RUST_PREBUILT=y' .config
           grep -E '^CONFIG_TARGET_(zx279131|PROFILE)' .config
+          grep -E '^CONFIG_(USE_RUST|RUST_TOOLCHAIN)' .config
 
       - name: Download source packages
         run: |
@@ -70,6 +82,19 @@ jobs:
         run: |
           set -o pipefail
           make -j"$(nproc)" V=s 2>&1 | tee build.log
+
+      - name: Show build errors on failure
+        if: failure()
+        run: |
+          echo '## Build Errors' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -iE 'error:|failed to build|Error [0-9]|undefined|cannot find|not found' build.log | tail -100 >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # Also show last 200 lines of build.log
+          echo '## Last 200 lines of build.log' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -200 build.log >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare artifacts
         run: |
@@ -96,17 +121,9 @@ jobs:
 
       - name: Upload build log on failure
         if: failure()
-        run: |
-          mkdir -p build-logs
-          cp build.log build-logs/ 2>/dev/null || true
-          find build_dir -name "*.log" -exec cp {} build-logs/ \; 2>/dev/null || true
-          find build_dir -name "*.err" -exec cp {} build-logs/ \; 2>/dev/null || true
-          ls -lh build-logs/ 2>/dev/null || true
-      - name: Upload build logs on failure
-        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-log-zte_f7610u
-          path: build-logs/*
+          path: build.log
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14
