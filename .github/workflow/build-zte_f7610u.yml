@@ -1,0 +1,104 @@
+name: Build ImmortalWrt zte_f7610u (ZTE ZX279131)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-zte_f7610u-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build zte_f7610u
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
+          sudo apt-get clean
+          sudo swapoff -a || true
+          sudo rm -f /swapfile || true
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib \
+            g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
+            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
+            upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure for zte_f7610u
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zx279131=y
+          CONFIG_TARGET_zx279131_generic=y
+          CONFIG_TARGET_zx279131_generic_DEVICE_zte_f7610u=y
+          EOF
+          make defconfig
+          grep -q '^CONFIG_TARGET_zx279131_generic_DEVICE_zte_f7610u=y' .config
+          grep -E '^CONFIG_TARGET_(zx279131|PROFILE)' .config
+
+      - name: Download source packages
+        run: |
+          make download -j"$(nproc)" || make download -j"$(nproc)"
+
+      - name: Build firmware
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: Prepare artifacts
+        run: |
+          mkdir -p artifacts
+          cp -v bin/targets/zx279131/generic/*zte_f7610u* artifacts/
+          cp -v bin/targets/zx279131/generic/sha256sums artifacts/ || true
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          {
+            echo '### zte_f7610u 构建产物'
+            echo '```'
+            ls -lh
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-zx279131-zte_f7610u
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-zte_f7610u
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
