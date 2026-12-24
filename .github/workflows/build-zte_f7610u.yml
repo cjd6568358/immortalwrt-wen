@@ -69,7 +69,7 @@ jobs:
       - name: Build firmware
         run: |
           set -o pipefail
-          make -j"$(nproc)" 2>&1 | tee build.log
+          make -j"$(nproc)" V=s 2>&1 | tee build.log
 
       - name: Prepare artifacts
         run: |
@@ -96,9 +96,17 @@ jobs:
 
       - name: Upload build log on failure
         if: failure()
+        run: |
+          mkdir -p build-logs
+          cp build.log build-logs/ 2>/dev/null || true
+          find build_dir -name "*.log" -exec cp {} build-logs/ \; 2>/dev/null || true
+          find build_dir -name "*.err" -exec cp {} build-logs/ \; 2>/dev/null || true
+          ls -lh build-logs/ 2>/dev/null || true
+      - name: Upload build logs on failure
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-log-zte_f7610u
-          path: build.log
+          path: build-logs/*
           if-no-files-found: ignore
           retention-days: 7
