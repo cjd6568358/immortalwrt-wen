@@ -58,7 +58,7 @@ jobs:
           CONFIG_TARGET_zx279131_generic=y
           CONFIG_TARGET_zx279131_generic_DEVICE_zte_f7610u=y
           CONFIG_DEVEL=y
-          CONFIG_RUST_TOOLCHAINOPTS=y
+          CONFIG_USE_RUST_TOOLCHAIN=y
           CONFIG_RUST_TOOLCHAIN_PREBUILT=y
           # CONFIG_RUST_TOOLCHAIN_BUILD is not set
           # CONFIG_RUST_TOOLCHAIN_HOST is not set
@@ -70,9 +70,9 @@ jobs:
           EOF
           make defconfig
           grep -q '^CONFIG_TARGET_zx279131_generic_DEVICE_zte_f7610u=y' .config
-          grep -q '^CONFIG_USE_RUST_PREBUILT=y' .config
+          grep -q '^CONFIG_USE_RUST_TOOLCHAIN=y' .config
           grep -E '^CONFIG_TARGET_(zx279131|PROFILE)' .config
-          grep -E '^CONFIG_(USE_RUST|RUST_TOOLCHAIN)' .config
+          grep -E '^CONFIG_RUST_TOOLCHAIN' .config
 
       - name: Download source packages
         run: |
