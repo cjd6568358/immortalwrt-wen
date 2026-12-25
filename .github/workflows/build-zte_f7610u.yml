@@ -51,6 +51,22 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: Cache downloaded source packages
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: irt-dl-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            irt-dl-${{ runner.os }}-
+
+      - name: Cache compiler results (ccache)
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: irt-ccache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            irt-ccache-${{ runner.os }}-
+
       - name: Configure for zte_f7610u
         run: |
           cat > .config <<'EOF'
@@ -58,7 +74,8 @@ jobs:
           CONFIG_TARGET_zx279131_generic=y
           CONFIG_TARGET_zx279131_generic_DEVICE_zte_f7610u=y
           CONFIG_DEVEL=y
-          CONFIG_USE_RUST_TOOLCHAIN=y
+          CONFIG_CCACHE=y
+          CONFIG_RUST_TOOLCHAINOPTS=y
           CONFIG_RUST_TOOLCHAIN_PREBUILT=y
           # CONFIG_RUST_TOOLCHAIN_BUILD is not set
           # CONFIG_RUST_TOOLCHAIN_HOST is not set
@@ -70,9 +87,10 @@ jobs:
           EOF
           make defconfig
           grep -q '^CONFIG_TARGET_zx279131_generic_DEVICE_zte_f7610u=y' .config
+          grep -q '^CONFIG_RUST_TOOLCHAIN_PREBUILT=y' .config
           grep -q '^CONFIG_USE_RUST_TOOLCHAIN=y' .config
           grep -E '^CONFIG_TARGET_(zx279131|PROFILE)' .config
-          grep -E '^CONFIG_RUST_TOOLCHAIN' .config
+          grep -E '^CONFIG_(RUST_TOOLCHAIN|USE_RUST)' .config
 
       - name: Download source packages
         run: |
@@ -88,12 +106,15 @@ jobs:
         run: |
           echo '## Build Errors' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          grep -iE 'error:|failed to build|Error [0-9]|undefined|cannot find|not found' build.log | tail -100 >> "$GITHUB_STEP_SUMMARY"
+          if [ -f build.log ]; then
+            grep -iE 'error:|failed to build|Error [0-9]|undefined|cannot find|not found' build.log | tail -100 >> "$GITHUB_STEP_SUMMARY" || true
+          else
+            echo 'build.log not found (build did not start)' >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          # Also show last 200 lines of build.log
           echo '## Last 200 lines of build.log' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          tail -200 build.log >> "$GITHUB_STEP_SUMMARY"
+          [ -f build.log ] && tail -200 build.log >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare artifacts
