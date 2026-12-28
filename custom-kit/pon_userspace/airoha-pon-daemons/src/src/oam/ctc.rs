@@ -1043,7 +1043,7 @@ mod tests {
     fn performance_data_is_encoded_as_128_128_40_tlvs() {
         let mut config = OamConfig::default();
         config.ctc_perf_slot = Some(vec![0x5a; 296]);
-        let session = CtcSession::new();
+        let mut session = CtcSession::new();
         let request = [
             OBJECT_BRANCH_V2,
             0x00,

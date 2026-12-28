@@ -443,7 +443,7 @@ mod tests {
 
         assert_eq!(oam.ctc_firmware_version.as_deref(), Some(&[1, 1, 1][..]));
         assert_eq!(oam.ctc_fec_ability.as_deref(), Some(&[0, 0, 0, 2][..]));
-        assert_eq!(oam.ctc_capabilities_2.as_deref().map(Vec::len), Some(9));
+        assert_eq!(oam.ctc_capabilities_2.as_deref().map(|value| value.len()), Some(9));
         assert_eq!(oam.ctc_ieee_local_info.unwrap()[..3], [0x30, 0x00, 0x07]);
         assert_eq!(oam.ctc_identity_block_template.unwrap().len(), 54);
         assert!(oam.ctc_accept_all_sets);
