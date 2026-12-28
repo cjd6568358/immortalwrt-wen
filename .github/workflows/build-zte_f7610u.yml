@@ -26,6 +26,16 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Cache cargo registry (agent tests)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: irt-cargo-${{ runner.os }}-${{ hashFiles('package/pon_userspace/*/src/Cargo.lock') }}
+          restore-keys: |
+            irt-cargo-${{ runner.os }}-
+
       - name: Test PON userspace agent
         run: |
           cargo test --locked --manifest-path package/pon_userspace/airoha-pon-daemons/src/Cargo.toml
@@ -60,17 +70,38 @@ jobs:
         uses: actions/cache@v4
         with:
           path: dl
-          key: irt-dl-${{ runner.os }}-${{ github.run_id }}
+          key: irt-dl-${{ runner.os }}-${{ hashFiles('feeds.conf.default') }}-${{ github.run_id }}
           restore-keys: |
+            irt-dl-${{ runner.os }}-${{ hashFiles('feeds.conf.default') }}-
             irt-dl-${{ runner.os }}-
 
       - name: Cache compiler results (ccache)
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: irt-ccache-${{ runner.os }}-${{ github.run_id }}
+          key: irt-ccache-${{ runner.os }}-${{ hashFiles('feeds.conf.default', '.github/workflows/build-zte_f7610u.yml') }}-${{ github.run_id }}
           restore-keys: |
+            irt-ccache-${{ runner.os }}-${{ hashFiles('feeds.conf.default', '.github/workflows/build-zte_f7610u.yml') }}-
             irt-ccache-${{ runner.os }}-
+
+      - name: Cache Rust compiler results (sccache)
+        uses: actions/cache@v4
+        with:
+          path: .sccache
+          key: irt-sccache-${{ runner.os }}-${{ hashFiles('.github/workflows/build-zte_f7610u.yml', 'package/pon_userspace/*/src/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            irt-sccache-${{ runner.os }}-${{ hashFiles('.github/workflows/build-zte_f7610u.yml', 'package/pon_userspace/*/src/Cargo.lock') }}-
+            irt-sccache-${{ runner.os }}-
+
+      - name: Cache toolchain and host tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            staging_dir/toolchain-*
+            staging_dir/host
+          key: irt-toolchain-${{ runner.os }}-${{ hashFiles('.github/workflows/build-zte_f7610u.yml') }}-${{ github.run_id }}
+          restore-keys: |
+            irt-toolchain-${{ runner.os }}-${{ hashFiles('.github/workflows/build-zte_f7610u.yml') }}-
 
       - name: Configure for zte_f7610u
         run: |
@@ -80,6 +111,7 @@ jobs:
           CONFIG_TARGET_zx279131_generic_DEVICE_zte_f7610u=y
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
+          CONFIG_RUST_SCCACHE=y
           CONFIG_RUST_TOOLCHAINOPTS=y
           CONFIG_RUST_TOOLCHAIN_PREBUILT=y
           # CONFIG_RUST_TOOLCHAIN_BUILD is not set
@@ -94,6 +126,7 @@ jobs:
           grep -q '^CONFIG_TARGET_zx279131_generic_DEVICE_zte_f7610u=y' .config
           grep -q '^CONFIG_RUST_TOOLCHAIN_PREBUILT=y' .config
           grep -q '^CONFIG_USE_RUST_TOOLCHAIN=y' .config
+          grep -q '^CONFIG_RUST_SCCACHE=y' .config
           grep -E '^CONFIG_TARGET_(zx279131|PROFILE)' .config
           grep -E '^CONFIG_(RUST_TOOLCHAIN|USE_RUST)' .config
 
@@ -102,9 +135,16 @@ jobs:
           make download -j"$(nproc)" || make download -j"$(nproc)"
 
       - name: Build firmware
+        env:
+          CCACHE_MAXSIZE: 4G
+          SCCACHE_CACHE_SIZE: 2G
         run: |
           set -o pipefail
           make -j"$(nproc)" V=s 2>&1 | tee build.log
+          echo '## Compiler cache stats' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          CCACHE_DIR="$PWD/.ccache" ccache -s >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Show build errors on failure
         if: failure()
