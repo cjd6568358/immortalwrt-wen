@@ -28,7 +28,7 @@ jobs:
 
       - name: Test PON userspace agent
         run: |
-          cargo test --locked --manifest-path custom-kit/pon_userspace/airoha-pon-daemons/src/Cargo.toml
+          cargo test --locked --manifest-path package/pon_userspace/airoha-pon-daemons/src/Cargo.toml
 
       - name: Free disk space
         run: |
