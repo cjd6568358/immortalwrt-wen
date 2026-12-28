@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - master
+      - f4610u-10g-epon-fix
 
 permissions:
   contents: read
@@ -24,6 +25,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - name: Test PON userspace agent
+        run: |
+          cargo test --locked --manifest-path custom-kit/pon_userspace/airoha-pon-daemons/src/Cargo.toml
 
       - name: Free disk space
         run: |

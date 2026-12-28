@@ -8,6 +8,7 @@
 #include <linux/etherdevice.h>
 #include <linux/hex.h>
 #include <linux/if_arp.h>
+#include <linux/if_ether.h>
 #include <linux/if_vlan.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -27,6 +28,22 @@
 
 #define ZX_XPON_POLL_IDLE_MS	1000
 #define ZX_XPON_POLL_FAST_MS	250
+
+static uint epon_tx_queue;
+module_param(epon_tx_queue, uint, 0644);
+MODULE_PARM_DESC(epon_tx_queue, "EPON upstream data queue (0-7), default 0");
+
+static uint epon_tx_tcont;
+module_param(epon_tx_tcont, uint, 0644);
+MODULE_PARM_DESC(epon_tx_tcont, "EPON upstream data tcont/llid-index field, default 0");
+
+static uint epon_tx_gem = 1;
+module_param(epon_tx_gem, uint, 0644);
+MODULE_PARM_DESC(epon_tx_gem, "EPON upstream gem_id field: 1=llid, 0=zero");
+
+static uint epon_tx_mode;
+module_param(epon_tx_mode, uint, 0644);
+MODULE_PARM_DESC(epon_tx_mode, "EPON upstream tx mode: 0=xmit_data, 1=xmit_omci style");
 #define ZX_OMCI_MAX_PDU_LEN	1980
 #define ZX_OMCI_HEADER_LEN	10
 #define ZX_OAM_MAX_PDU_LEN	1500
@@ -285,7 +302,8 @@ void zx_xpon_update_service_carrier_locked(struct zx_xpon *xpon)
 	ready = netif_running(xpon->pon_netdev) &&
 		xpon->hw_initialized &&
 		xpon->onu_state == ZX_XGPON_O5 &&
-		xpon->data_path.configured &&
+		(zx_xpon_mode_is_epon(xpon->active_mode) ||
+		 xpon->data_path.configured) &&
 		xpon->service_ready;
 
 	if (ready) {
@@ -648,9 +666,12 @@ static void zx_xpon_poll_work(struct work_struct *work)
 			xpon->rx_active = false;
 			if (xpon->xgtc_sync) {
 				xpon->xgtc_sync = false;
-				zx_xpon_ploam_on_sync_change_locked(xpon, false);
+				if (!zx_xpon_mode_is_epon(xpon->active_mode))
+					zx_xpon_ploam_on_sync_change_locked(xpon,
+									    false);
 			}
-			zx_xpon_ploam_tick_locked(xpon);
+			if (!zx_xpon_mode_is_epon(xpon->active_mode))
+				zx_xpon_ploam_tick_locked(xpon);
 		}
 		next_delay = msecs_to_jiffies(ZX_XPON_POLL_FAST_MS);
 	} else {
@@ -663,28 +684,45 @@ static void zx_xpon_poll_work(struct work_struct *work)
 		}
 
 		if (xpon->hw_initialized) {
-			xpon->phy_ready = zx_xpon_hw_serdes_rx_ready(xpon);
-			xpon->rx_active = xpon->phy_ready &&
-					  !zx_xpon_hw_mac_los(xpon);
-			synced = zx_xpon_hw_xgtc_synced(xpon);
+			if (zx_xpon_mode_is_epon(xpon->active_mode)) {
+				zx_xpon_epon_poll_locked(xpon);
+				if (xpon->oam_netdev) {
+					if (xpon->epon.mpcp_state ==
+					    ZX_EPON_MPCP_REGISTERED)
+						netif_carrier_on(xpon->oam_netdev);
+					else
+						netif_carrier_off(xpon->oam_netdev);
+				}
+				if (xpon->epon.mpcp_state !=
+				    ZX_EPON_MPCP_REGISTERED)
+					next_delay =
+						msecs_to_jiffies(ZX_XPON_POLL_FAST_MS);
+			} else {
+				xpon->phy_ready =
+					zx_xpon_hw_serdes_rx_ready(xpon);
+				xpon->rx_active = xpon->phy_ready &&
+						  !zx_xpon_hw_mac_los(xpon);
+				synced = zx_xpon_hw_xgtc_synced(xpon);
 
-			if (synced != xpon->xgtc_sync ||
-			    (synced && xpon->onu_state == ZX_XGPON_O1)) {
-				xpon->xgtc_sync = synced;
-				zx_xpon_ploam_on_sync_change_locked(xpon,
-								    synced);
+				if (synced != xpon->xgtc_sync ||
+				    (synced && xpon->onu_state == ZX_XGPON_O1)) {
+					xpon->xgtc_sync = synced;
+					zx_xpon_ploam_on_sync_change_locked(xpon,
+									    synced);
+				}
+
+				while (budget-- > 0 &&
+				       zx_xpon_hw_read_ploam(xpon, msg) == 0)
+					zx_xpon_ploam_handle_rx_locked(xpon, msg);
+
+				zx_xpon_ploam_tick_locked(xpon);
+				zx_xpon_hw_poll_counters_locked(xpon);
+
+				if (xpon->onu_state != ZX_XGPON_O5 ||
+				    xpon->irq_masked_fallback)
+					next_delay =
+						msecs_to_jiffies(ZX_XPON_POLL_FAST_MS);
 			}
-
-			while (budget-- > 0 &&
-			       zx_xpon_hw_read_ploam(xpon, msg) == 0)
-				zx_xpon_ploam_handle_rx_locked(xpon, msg);
-
-			zx_xpon_ploam_tick_locked(xpon);
-			zx_xpon_hw_poll_counters_locked(xpon);
-
-			if (xpon->onu_state != ZX_XGPON_O5 ||
-			    xpon->irq_masked_fallback)
-				next_delay = msecs_to_jiffies(ZX_XPON_POLL_FAST_MS);
 		}
 	}
 
@@ -800,6 +838,19 @@ static bool zx_pon_lookup_tx_path(struct zx_xpon *xpon, u16 vid, u8 pbit,
 	return best != NULL;
 }
 
+void zx_epon_sync_mac_hw(struct zx_xpon *xpon);
+
+static int zx_pon_set_mac(struct net_device *netdev, void *p)
+{
+	struct zx_xpon_pon_priv *priv = netdev_priv(netdev);
+	struct zx_xpon *xpon = priv ? priv->xpon : NULL;
+	int ret = eth_mac_addr(netdev, p);
+
+	if (!ret && xpon && zx_xpon_mode_is_epon(READ_ONCE(xpon->active_mode)))
+		zx_epon_sync_mac_hw(xpon);
+	return ret;
+}
+
 static netdev_tx_t zx_pon_xmit(struct sk_buff *skb, struct net_device *netdev)
 {
 	struct zx_xpon_pon_priv *priv = netdev_priv(netdev);
@@ -837,7 +888,35 @@ static netdev_tx_t zx_pon_xmit(struct sk_buff *skb, struct net_device *netdev)
 		}
 	}
 
-	if (!zx_pon_lookup_tx_path(xpon, vid, pbit, &tcont_idx, &gem_id)) {
+	if (zx_xpon_mode_is_epon(READ_ONCE(xpon->active_mode)) &&
+	    epon_tx_mode == 1) {
+		u16 llid = READ_ONCE(xpon->epon.llid);
+		u8 *buf = kmalloc(skb->len, GFP_ATOMIC);
+
+		if (!buf) {
+			netdev->stats.tx_dropped++;
+			dev_kfree_skb_any(skb);
+			return NETDEV_TX_OK;
+		}
+		skb_copy_bits(skb, 0, buf, skb->len);
+		ret = zx279131_eth_pon_xmit_omci(buf, skb->len, llid);
+		kfree(buf);
+		if (ret) {
+			netdev->stats.tx_dropped++;
+			dev_kfree_skb_any(skb);
+			return NETDEV_TX_OK;
+		}
+		netdev->stats.tx_packets++;
+		netdev->stats.tx_bytes += skb->len;
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
+	if (zx_xpon_mode_is_epon(READ_ONCE(xpon->active_mode))) {
+		tcont_idx = (u8)epon_tx_tcont;
+		pbit = (u8)epon_tx_queue;
+		gem_id = epon_tx_gem ? READ_ONCE(xpon->epon.llid) : 0;
+	} else if (!zx_pon_lookup_tx_path(xpon, vid, pbit, &tcont_idx,
+					  &gem_id)) {
 		netdev->stats.tx_dropped++;
 		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
@@ -865,7 +944,7 @@ static const struct net_device_ops zx_pon_netdev_ops = {
 	.ndo_open = zx_pon_open,
 	.ndo_stop = zx_pon_stop,
 	.ndo_start_xmit = zx_pon_xmit,
-	.ndo_set_mac_address = eth_mac_addr,
+	.ndo_set_mac_address = zx_pon_set_mac,
 	.ndo_validate_addr = eth_validate_addr,
 	.ndo_setup_tc = zx279131_eth_pon_setup_tc,
 };
@@ -883,6 +962,14 @@ static int zx_ctrl_open(struct net_device *netdev)
 	struct zx_xpon_ctrl_priv *priv = netdev_priv(netdev);
 
 	netif_start_queue(netdev);
+	if (priv->xpon && netdev == priv->xpon->oam_netdev) {
+		if (READ_ONCE(priv->xpon->epon.mpcp_state) ==
+		    ZX_EPON_MPCP_REGISTERED)
+			netif_carrier_on(netdev);
+		else
+			netif_carrier_off(netdev);
+		return 0;
+	}
 	if (priv->xpon && netdev == priv->xpon->omci_netdev &&
 	    READ_ONCE(priv->xpon->onu_state) == ZX_XGPON_O5)
 		netif_carrier_on(netdev);
@@ -906,6 +993,53 @@ static netdev_tx_t zx_ctrl_xmit(struct sk_buff *skb, struct net_device *netdev)
 	u16 omcc_gem;
 	u8 *buf;
 	int ret;
+
+	dev_info_ratelimited(xpon->dev,
+			     "ctrl_xmit dev=%s len=%u oam=%s mode=%d state=%d\n",
+			     netdev ? netdev->name : "?",
+			     skb ? skb->len : 0,
+			     (xpon && xpon->oam_netdev) ?
+			     xpon->oam_netdev->name : "-",
+			     xpon ? (int)READ_ONCE(xpon->active_mode) : -1,
+			     xpon ? (int)READ_ONCE(xpon->onu_state) : -1);
+
+	if (xpon && netdev == xpon->oam_netdev &&
+	    zx_xpon_mode_is_epon(READ_ONCE(xpon->active_mode))) {
+		u16 llid = READ_ONCE(xpon->epon.llid);
+
+		if (READ_ONCE(xpon->onu_state) != ZX_XGPON_O5 || !llid ||
+		    skb->len < ETH_HLEN || skb->len > 2000) {
+			dev_info_ratelimited(xpon->dev,
+					     "EPON oam tx drop state=%d llid=%u len=%u\n",
+					     READ_ONCE(xpon->onu_state), llid,
+					     skb->len);
+			netdev->stats.tx_dropped++;
+			dev_kfree_skb_any(skb);
+			return NETDEV_TX_OK;
+		}
+		buf = kmalloc(skb->len, GFP_ATOMIC);
+		if (!buf) {
+			netdev->stats.tx_dropped++;
+			dev_kfree_skb_any(skb);
+			return NETDEV_TX_OK;
+		}
+		skb_copy_bits(skb, 0, buf, skb->len);
+		ret = zx279131_eth_pon_xmit_omci(buf, skb->len, llid);
+		kfree(buf);
+		if (ret) {
+			dev_info_ratelimited(xpon->dev,
+					     "EPON oam tx omci ret=%d len=%u llid=%u\n",
+					     ret, skb->len, llid);
+			netdev->stats.tx_dropped++;
+			dev_kfree_skb_any(skb);
+			return NETDEV_TX_OK;
+		}
+		netdev->stats.tx_packets++;
+		netdev->stats.tx_bytes += skb->len;
+		xpon->stats.omci_tx++;
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
 
 	if (!xpon || netdev != xpon->omci_netdev ||
 	    READ_ONCE(xpon->onu_state) != ZX_XGPON_O5 ||
@@ -980,12 +1114,65 @@ static netdev_tx_t zx_ctrl_xmit(struct sk_buff *skb, struct net_device *netdev)
 	return NETDEV_TX_OK;
 }
 
+static void zx_xpon_epon_oam_rx(struct zx_xpon *xpon, const u8 *data,
+				unsigned int len)
+{
+	struct net_device *ndev = READ_ONCE(xpon->oam_netdev);
+	struct sk_buff *skb;
+
+	if (!ndev || !netif_running(ndev))
+		return;
+
+	skb = netdev_alloc_skb(ndev, len + 2);
+	if (!skb) {
+		ndev->stats.rx_dropped++;
+		return;
+	}
+	skb_reserve(skb, 2);
+	skb_put_data(skb, data, len);
+	skb_reset_mac_header(skb);
+	skb->pkt_type = PACKET_HOST;
+	skb->protocol = htons(0);
+	ndev->stats.rx_packets++;
+	ndev->stats.rx_bytes += len;
+	xpon->stats.omci_rx++;
+	netif_rx(skb);
+}
+
 static void zx_xpon_pp_rx_omci(void *priv, const u8 *data, unsigned int len,
 			       u16 gem_id)
 {
 	struct zx_xpon *xpon = priv;
 	struct net_device *ndev = READ_ONCE(xpon->omci_netdev);
 	struct sk_buff *skb;
+
+	if (zx_xpon_mode_is_epon(READ_ONCE(xpon->active_mode))) {
+		static unsigned int dbg_non_oam;
+		struct net_device *pon_ndev = READ_ONCE(xpon->pon_netdev);
+
+		/* IEEE 802.3ah slow-protocol OAM (0x8809) -> oam0 */
+		if (len >= ETH_HLEN && data[12] == 0x88 && data[13] == 0x09) {
+			zx_xpon_epon_oam_rx(xpon, data, len);
+			return;
+		}
+		if (dbg_non_oam < 80) {
+			dbg_non_oam++;
+			dev_info(xpon->dev,
+				 "EPON omci non-OAM len=%u gem=%u hdr=%*phN\n",
+				 len, gem_id, min_t(unsigned int, len, 28), data);
+		}
+		if (pon_ndev && netif_running(pon_ndev) && len >= ETH_HLEN) {
+			skb = netdev_alloc_skb_ip_align(pon_ndev, len);
+			if (skb) {
+				skb_put_data(skb, data, len);
+				skb->protocol = eth_type_trans(skb, pon_ndev);
+				pon_ndev->stats.rx_packets++;
+				pon_ndev->stats.rx_bytes += len;
+				netif_rx(skb);
+			}
+		}
+		return;
+	}
 
 	if (!ndev || !netif_running(ndev) ||
 	    READ_ONCE(xpon->onu_state) != ZX_XGPON_O5)
@@ -1022,9 +1209,27 @@ static void zx_xpon_pp_rx_data(void *priv, struct napi_struct *napi,
 	struct net_device *ndev = READ_ONCE(xpon->pon_netdev);
 	struct sk_buff *skb;
 
+	if (zx_xpon_mode_is_epon(READ_ONCE(xpon->active_mode))) {
+		static unsigned int dbg_cnt;
+
+		if (len >= 14 && data[12] == 0x88 && data[13] == 0x63)
+			dev_info_ratelimited(xpon->dev,
+					     "EPON PPPoE rx len=%u hdr=%*phN\n",
+					     len, min_t(unsigned int, len, 24),
+					     data);
+		if (dbg_cnt < 40) {
+			dbg_cnt++;
+			dev_info(xpon->dev,
+				 "EPON RX data len=%u src_port=%d w0=%08x w1=%08x w2=%08x w3=%08x hdr=%*phN\n",
+				 len, src_port, w0, w1, w2, w3,
+				 min_t(unsigned int, len, 20), data);
+		}
+	}
+
 	if (!ndev || !netif_running(ndev) ||
 	    READ_ONCE(xpon->onu_state) != ZX_XGPON_O5 ||
-	    !READ_ONCE(xpon->data_path.configured) ||
+	    !(zx_xpon_mode_is_epon(READ_ONCE(xpon->active_mode)) ||
+	      READ_ONCE(xpon->data_path.configured)) ||
 	    !READ_ONCE(xpon->service_ready)) {
 		if (ndev)
 			ndev->stats.rx_dropped++;
@@ -1060,7 +1265,8 @@ static void zx_xpon_pp_set_tx_queue(void *priv, bool stop)
 		netif_tx_stop_all_queues(ndev);
 	} else if (netif_running(ndev) &&
 		   READ_ONCE(xpon->onu_state) == ZX_XGPON_O5 &&
-		   READ_ONCE(xpon->data_path.configured) &&
+		   (zx_xpon_mode_is_epon(READ_ONCE(xpon->active_mode)) ||
+		    READ_ONCE(xpon->data_path.configured)) &&
 		   READ_ONCE(xpon->service_ready)) {
 		netif_tx_wake_all_queues(ndev);
 	}
@@ -1221,12 +1427,75 @@ static int zx_xpon_debugfs_show(struct seq_file *m, void *unused)
 	seq_printf(m, "last_ploamu: %*ph\n", 16, xpon->stats.last_ploamu);
 	if (xpon->hw_initialized && xpon->pon_serdes && xpon->top_crm &&
 	    xpon->pon_base) {
-		seq_printf(m, "serdes_68: 0x%08x topcrm_38: 0x%08x topcrm_40: 0x%08x topcrm_4c: 0x%08x\n",
+		seq_printf(m, "serdes_60: 0x%08x serdes_64: 0x%08x serdes_68: 0x%08x topcrm_fc: 0x%08x\n",
+			   readl(xpon->pon_serdes + 0x60),
+			   readl(xpon->pon_serdes + 0x64),
 			   readl(xpon->pon_serdes + 0x68),
+			   readl(xpon->top_crm + 0xfc));
+		seq_printf(m, "topcrm_38: 0x%08x topcrm_40: 0x%08x topcrm_4c: 0x%08x\n",
 			   readl(xpon->top_crm + 0x38),
 			   readl(xpon->top_crm + 0x40),
 			   readl(xpon->top_crm + 0x4c));
-		seq_printf(m, "pon_top_18: 0x%08x pon_top_40: 0x%08x pon_top_44: 0x%08x gmac_1005: 0x%08x\n",
+		if (zx_xpon_mode_is_epon(xpon->active_mode)) {
+			u32 blk = xpon->active_mode == AIROHA_XPON_MODE_EPON_10G_10G ?
+				  0x1c0000U : 0x180000U;
+
+			seq_printf(m, "epon_ctl: 0x%08x epon_llid: 0x%08x epon_cfg1: 0x%08x epon_evt: 0x%08x epon_alm: 0x%08x\n",
+				   readl(xpon->pon_base + blk + 0x00),
+				   readl(xpon->pon_base + blk + (blk == 0x1c0000U ? 0x08 : 0x04)),
+				   readl(xpon->pon_base + blk + 0x08),
+				   readl(xpon->pon_base + blk + 0x0c),
+				   readl(xpon->pon_base + blk + 0x10));
+			seq_printf(m, "epon_rdm: 0x%08x epon_tp20: 0x%08x epon_to1c: 0x%08x epon_cfg7: 0x%08x epon_laser: 0x%08x\n",
+				   readl(xpon->pon_base + 0x180024U),
+				   readl(xpon->pon_base + 0x20),
+				   readl(xpon->pon_base + 0x18001cU),
+				   readl(xpon->pon_base + 0x180028U),
+				   readl(xpon->pon_base + 0x180034U));
+			seq_printf(m, "epon_mpcp: req=%u dis=%u ack=%u gate=0x%08x p150=0x%08x\n",
+				   readl(xpon->pon_base + 0x180154U),
+				   readl(xpon->pon_base + 0x18014cU),
+				   readl(xpon->pon_base + 0x180158U),
+				   readl(xpon->pon_base + 0x180150U),
+				   readl(xpon->pon_base + 0x18015cU));
+			seq_printf(m, "epon_40: 0x%08x epon_44: 0x%08x epon_machi: 0x%08x epon_maclo: 0x%08x epon_sreset: 0x%08x epon_hold: 0x%08x\n",
+				   readl(xpon->pon_base + 0x180040U),
+				   readl(xpon->pon_base + 0x180044U),
+				   readl(xpon->pon_base + 0x180048U),
+				   readl(xpon->pon_base + 0x18004cU),
+				   readl(xpon->pon_base + 0x180368U),
+				   readl(xpon->pon_base + 0x180370U));
+			if (xpon->onu_state == ZX_XGPON_O5) {
+				u32 i;
+
+				seq_puts(m, "epon_dump:");
+				for (i = 0; i <= 0x3fcU; i += 4U) {
+					if ((i & 0x1fU) == 0)
+						seq_printf(m, "\n+%03x:", i);
+					seq_printf(m, " %08x",
+						   readl(xpon->pon_base +
+							 0x180000U + i));
+				}
+				seq_putc(m, '\n');
+				seq_puts(m, "ppall:\n");
+				{
+					const u32 bases[] = {0x00000U, 0x04000U, 0x08000U, 0x1c000U, 0x20000U};
+					const u32 counts[] = {0x100U, 0x200U, 0x40U, 0x10U, 0x40U};
+					u32 bi, k;
+
+					for (bi = 0; bi < 5; bi++) {
+						seq_printf(m, "B%05x:", bases[bi]);
+						for (k = 0; k < counts[bi]; k++) {
+							if ((k % 16U) == 15U || k + 1 == counts[bi])
+								seq_printf(m, " %08x\n", zx279131_eth_pp_read(bases[bi] + k * 4U));
+							else
+								seq_printf(m, " %08x", zx279131_eth_pp_read(bases[bi] + k * 4U));
+						}
+					}
+				}
+			}
+		}
+seq_printf(m, "pon_top_18: 0x%08x pon_top_40: 0x%08x pon_top_44: 0x%08x gmac_1005: 0x%08x\n",
 			   readl(xpon->pon_base + 0x18),
 			   readl(xpon->pon_base + 0x40),
 			   readl(xpon->pon_base + 0x44),
@@ -1294,6 +1563,7 @@ static void zx_xpon_destroy_links(struct zx_xpon *xpon)
 	sysfs_remove_link(&xpon->dev->kobj, "frontend");
 }
 
+
 static int zx_xpon_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1314,7 +1584,8 @@ static int zx_xpon_probe(struct platform_device *pdev)
 	zx_xpon_keys_init(xpon);
 	INIT_LIST_HEAD(&xpon->netlink_node);
 	INIT_DELAYED_WORK(&xpon->poll_work, zx_xpon_poll_work);
-	xpon->configured_mode = AIROHA_XPON_MODE_XGPON;
+	/* F4610U / 10G-EPON spare unit: default to asymmetric 10G/1G EPON */
+	xpon->configured_mode = AIROHA_XPON_MODE_EPON_10G_1G;
 	xpon->lifecycle = ZX_XPON_STOPPED;
 	xpon->onu_state = ZX_XGPON_O1;
 	xpon->onu_id = 0x3ff;

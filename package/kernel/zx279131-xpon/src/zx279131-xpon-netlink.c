@@ -273,7 +273,11 @@ static int zx_xpon_put_status(struct sk_buff *reply, struct zx_xpon *xpon)
 						   ARRAY_SIZE(mpcp_names) - 1)] :
 				  "not-applicable"))
 		goto out;
-	if (epon && nla_put_u8(reply, XPON_REGISTRATION_LLID_VALID, 0))
+	if (epon && (nla_put_u8(reply, XPON_REGISTRATION_LLID_VALID,
+			       xpon->epon.llid_valid) ||
+		     (xpon->epon.llid_valid &&
+		      nla_put_u32(reply, XPON_REGISTRATION_LLID,
+				  xpon->epon.llid))))
 		goto out;
 	if (nla_put_u8(reply, XPON_REGISTRATION_UPSTREAM_TX_ARMED,
 		       xpon->tx_armed))

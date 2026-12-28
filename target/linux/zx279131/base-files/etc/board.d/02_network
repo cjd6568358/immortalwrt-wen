@@ -63,7 +63,9 @@ zte,f7610u)
 	lan_mac=$(zte_paramtag_read_mac)
 	if [ -n "$lan_mac" ]; then
 		ucidef_set_interface_macaddr "lan" "$lan_mac"
-		ucidef_set_interface_macaddr "wan" "$(macaddr_add "$lan_mac" 1)"
+		# parameter-tags 0x0180 (factory PON MAC) is base MAC + 8 on ZTE
+		# ZX279131 boards; EMAC/MPCP/OAM must use this address.
+		ucidef_set_interface_macaddr "wan" "$(macaddr_add "$lan_mac" 8)"
 	fi
 	;;
 esac

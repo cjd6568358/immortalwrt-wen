@@ -206,7 +206,12 @@ struct zx_xpon {
 	struct {
 		enum zx_epon_mpcp_state mpcp_state;
 		bool llid_valid;
+		unsigned long last_mac_sync_jiffies;
 		u16 llid;
+		u8 llid_idx;
+		u32 last_event;
+		u32 last_alarm;
+		u32 eop_err_cnt;
 	} epon;
 
 	struct {
@@ -261,6 +266,7 @@ bool zx_xpon_hw_mac_los(struct zx_xpon *xpon);
 bool zx_xpon_hw_xgtc_synced(struct zx_xpon *xpon);
 int zx_xpon_hw_start_locked(struct zx_xpon *xpon);
 void zx_xpon_hw_stop_locked(struct zx_xpon *xpon);
+void zx_xpon_epon_poll_locked(struct zx_xpon *xpon);
 void zx_xpon_hw_set_sn(struct zx_xpon *xpon, const u8 sn[8]);
 void zx_xpon_hw_set_reg_id(struct zx_xpon *xpon, const u8 reg_id[36]);
 void zx_xpon_hw_set_onu_state(struct zx_xpon *xpon,
