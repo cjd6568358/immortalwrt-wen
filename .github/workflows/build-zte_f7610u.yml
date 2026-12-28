@@ -112,6 +112,10 @@ jobs:
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
           CONFIG_RUST_SCCACHE=y
+          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_kmod-tcp-bbr=y
+          CONFIG_PACKAGE_kmod-fs-nfs=y
+          CONFIG_PACKAGE_kmod-fs-nfs-v4=y
           CONFIG_RUST_TOOLCHAINOPTS=y
           CONFIG_RUST_TOOLCHAIN_PREBUILT=y
           # CONFIG_RUST_TOOLCHAIN_BUILD is not set
@@ -127,6 +131,9 @@ jobs:
           grep -q '^CONFIG_RUST_TOOLCHAIN_PREBUILT=y' .config
           grep -q '^CONFIG_USE_RUST_TOOLCHAIN=y' .config
           grep -q '^CONFIG_RUST_SCCACHE=y' .config
+          grep -q '^CONFIG_PACKAGE_kmod-tun=y' .config
+          grep -q '^CONFIG_PACKAGE_kmod-tcp-bbr=y' .config
+          grep -q '^CONFIG_PACKAGE_kmod-fs-nfs-v4=y' .config
           grep -E '^CONFIG_TARGET_(zx279131|PROFILE)' .config
           grep -E '^CONFIG_(RUST_TOOLCHAIN|USE_RUST)' .config
 
