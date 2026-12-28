@@ -1065,7 +1065,7 @@ mod tests {
         assert_eq!(outcome.response[8 + 3], 0);
         assert_eq!(outcome.response[8 + 132 + 3], 0);
         assert_eq!(outcome.response[8 + 132 + 132 + 3], 40);
-        assert_eq!(outcome.response[8 + 4 + 128 + 4 + 128], 0x5a);
+        assert_eq!(outcome.response[8 + 132 + 132 + 4], 0x5a);
     }
 
     #[test]
