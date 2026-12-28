@@ -994,14 +994,14 @@ static netdev_tx_t zx_ctrl_xmit(struct sk_buff *skb, struct net_device *netdev)
 	u8 *buf;
 	int ret;
 
-	dev_info_ratelimited(xpon->dev,
-			     "ctrl_xmit dev=%s len=%u oam=%s mode=%d state=%d\n",
-			     netdev ? netdev->name : "?",
-			     skb ? skb->len : 0,
-			     (xpon && xpon->oam_netdev) ?
-			     xpon->oam_netdev->name : "-",
-			     xpon ? (int)READ_ONCE(xpon->active_mode) : -1,
-			     xpon ? (int)READ_ONCE(xpon->onu_state) : -1);
+	dev_dbg(xpon->dev,
+		"ctrl_xmit dev=%s len=%u oam=%s mode=%d state=%d\n",
+		netdev ? netdev->name : "?",
+		skb ? skb->len : 0,
+		(xpon && xpon->oam_netdev) ?
+		xpon->oam_netdev->name : "-",
+		xpon ? (int)READ_ONCE(xpon->active_mode) : -1,
+		xpon ? (int)READ_ONCE(xpon->onu_state) : -1);
 
 	if (xpon && netdev == xpon->oam_netdev &&
 	    zx_xpon_mode_is_epon(READ_ONCE(xpon->active_mode))) {
@@ -1009,10 +1009,10 @@ static netdev_tx_t zx_ctrl_xmit(struct sk_buff *skb, struct net_device *netdev)
 
 		if (READ_ONCE(xpon->onu_state) != ZX_XGPON_O5 || !llid ||
 		    skb->len < ETH_HLEN || skb->len > 2000) {
-			dev_info_ratelimited(xpon->dev,
-					     "EPON oam tx drop state=%d llid=%u len=%u\n",
-					     READ_ONCE(xpon->onu_state), llid,
-					     skb->len);
+			dev_dbg_ratelimited(xpon->dev,
+					    "EPON oam tx drop state=%d llid=%u len=%u\n",
+					    READ_ONCE(xpon->onu_state), llid,
+					    skb->len);
 			netdev->stats.tx_dropped++;
 			dev_kfree_skb_any(skb);
 			return NETDEV_TX_OK;
@@ -1027,9 +1027,9 @@ static netdev_tx_t zx_ctrl_xmit(struct sk_buff *skb, struct net_device *netdev)
 		ret = zx279131_eth_pon_xmit_omci(buf, skb->len, llid);
 		kfree(buf);
 		if (ret) {
-			dev_info_ratelimited(xpon->dev,
-					     "EPON oam tx omci ret=%d len=%u llid=%u\n",
-					     ret, skb->len, llid);
+			dev_dbg_ratelimited(xpon->dev,
+					    "EPON oam tx omci ret=%d len=%u llid=%u\n",
+					    ret, skb->len, llid);
 			netdev->stats.tx_dropped++;
 			dev_kfree_skb_any(skb);
 			return NETDEV_TX_OK;
