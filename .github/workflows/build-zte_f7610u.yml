@@ -137,6 +137,15 @@ jobs:
           grep -E '^CONFIG_TARGET_(zx279131|PROFILE)' .config
           grep -E '^CONFIG_(RUST_TOOLCHAIN|USE_RUST)' .config
 
+          # AArch32 user-mode compat, parity with vendor 4.1.25 kernel.
+          # Note: Linux 6.18 arm64 has no CONFIG_AARCH32_EL0 symbol; CONFIG_COMPAT is the
+          # equivalent toggle ("Kernel support for 32-bit EL0"). COMPAT_32BIT_TIME is required
+          # so vendor ARM32 binaries keep their time32 syscalls (else ENOSYS on exec'd daemons).
+          sed -i 's|^# CONFIG_COMPAT_32BIT_TIME is not set$|CONFIG_COMPAT_32BIT_TIME=y|' target/linux/zx279131/generic/config-6.18
+          grep -q '^CONFIG_COMPAT=y' target/linux/zx279131/generic/config-6.18 || printf 'CONFIG_COMPAT=y\n' >> target/linux/zx279131/generic/config-6.18
+          grep -q '^CONFIG_COMPAT=y' target/linux/zx279131/generic/config-6.18
+          grep -q '^CONFIG_COMPAT_32BIT_TIME=y' target/linux/zx279131/generic/config-6.18
+
       - name: Download source packages
         run: |
           make download -j"$(nproc)" || make download -j"$(nproc)"
@@ -152,6 +161,12 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           CCACHE_DIR="$PWD/.ccache" ccache -s >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify AArch32 compat in final kernel config
+        run: |
+          KC=$(ls build_dir/target-*/linux-zx279131_generic/linux-*/.config | head -n1)
+          echo "kernel config: $KC"
+          grep -E '^CONFIG_(COMPAT|COMPAT_32BIT_TIME|COMPAT_BINFMT_ELF|KUSER_HELPERS)=y' "$KC"
 
       - name: Show build errors on failure
         if: failure()
