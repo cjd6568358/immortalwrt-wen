@@ -142,9 +142,10 @@ jobs:
           # equivalent toggle ("Kernel support for 32-bit EL0"). COMPAT_32BIT_TIME is required
           # so vendor ARM32 binaries keep their time32 syscalls (else ENOSYS on exec'd daemons).
           sed -i 's|^# CONFIG_COMPAT_32BIT_TIME is not set$|CONFIG_COMPAT_32BIT_TIME=y|' target/linux/zx279131/generic/config-6.18
-          grep -q '^CONFIG_COMPAT=y' target/linux/zx279131/generic/config-6.18 || printf 'CONFIG_COMPAT=y\n' >> target/linux/zx279131/generic/config-6.18
+          grep -q '^CONFIG_COMPAT=y' target/linux/zx279131/generic/config-6.18 || printf 'CONFIG_COMPAT=y\nCONFIG_COMPAT_ALIGNMENT_FIXUPS=y\n' >> target/linux/zx279131/generic/config-6.18
           grep -q '^CONFIG_COMPAT=y' target/linux/zx279131/generic/config-6.18
           grep -q '^CONFIG_COMPAT_32BIT_TIME=y' target/linux/zx279131/generic/config-6.18
+          grep -q '^CONFIG_COMPAT_ALIGNMENT_FIXUPS=y' target/linux/zx279131/generic/config-6.18
 
       - name: Download source packages
         run: |
@@ -166,7 +167,7 @@ jobs:
         run: |
           KC=$(ls build_dir/target-*/linux-zx279131_generic/linux-*/.config | head -n1)
           echo "kernel config: $KC"
-          grep -E '^CONFIG_(COMPAT|COMPAT_32BIT_TIME|COMPAT_BINFMT_ELF|KUSER_HELPERS)=y' "$KC"
+          grep -E '^CONFIG_(COMPAT|COMPAT_32BIT_TIME|COMPAT_BINFMT_ELF|COMPAT_ALIGNMENT_FIXUPS|KUSER_HELPERS)=y' "$KC"
 
       - name: Show build errors on failure
         if: failure()
